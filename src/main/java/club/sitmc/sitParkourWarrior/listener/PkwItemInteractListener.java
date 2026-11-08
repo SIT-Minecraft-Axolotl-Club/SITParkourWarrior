@@ -18,10 +18,15 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.ItemStack;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 /**
  * Handles right-click on PKW interactive items.
@@ -43,6 +48,12 @@ public class PkwItemInteractListener implements Listener {
         this.courseLayoutAnalyzer = courseLayoutAnalyzer;
         this.pkwsRaceManager = pkwsRaceManager;
     }
+
+    /** Window in which a second right-click on the quit item confirms the abandon. */
+    private static final long QUIT_CONFIRM_WINDOW_MILLIS = 5000L;
+
+    /** First right-click of a pending quit confirmation, keyed by player. */
+    private final Map<UUID, PendingQuitConfirm> pendingQuitConfirms = new HashMap<>();
 
     @EventHandler
     public void onInteract(PlayerInteractEvent event) {
@@ -119,6 +130,9 @@ public class PkwItemInteractListener implements Listener {
     }
 
     private void handleQuit(Player player) {
+        if (!confirmQuit(player)) {
+            return;
+        }
         boolean hadRun = sessionManager.getRunProgress(player.getUniqueId()) != null
                 || sessionManager.getSession(player.getUniqueId()) != null;
         if (hadRun) {
@@ -132,5 +146,51 @@ public class PkwItemInteractListener implements Listener {
         // （quitRun 已清理 RunProgress，此处仅为安全兜底）
         sessionManager.teleportToStartLocation(player, player.getWorld().getSpawnLocation());
         Msg.send(player, hadRun ? "已放弃当前跑酷。" : "已传送回出生点。");
+    }
+
+    /**
+     * Records one right-click on the quit item. The first click only asks for a
+     * confirmation, a second click on the same item within
+     * {@link #QUIT_CONFIRM_WINDOW_MILLIS} and inside the same world executes the
+     * abandon. A pending confirmation never survives a world change or a quit.
+     *
+     * @return true when this click confirms a prompt shown within the window;
+     *         false when it only (re)starts the confirmation
+     */
+    private boolean confirmQuit(Player player) {
+        long now = System.currentTimeMillis();
+        String worldName = player.getWorld().getName();
+        PendingQuitConfirm previous = pendingQuitConfirms.put(player.getUniqueId(),
+                new PendingQuitConfirm(worldName, now));
+        if (previous != null && previous.worldName.equals(worldName)
+                && now - previous.clickedAt <= QUIT_CONFIRM_WINDOW_MILLIS) {
+            pendingQuitConfirms.remove(player.getUniqueId());
+            return true;
+        }
+        Msg.send(player, "再次右键确认放弃当前跑酷（5 秒内有效）");
+        return false;
+    }
+
+    /** Leaving the world voids a pending confirmation; coming back starts over. */
+    @EventHandler
+    public void onWorldChange(PlayerChangedWorldEvent event) {
+        pendingQuitConfirms.remove(event.getPlayer().getUniqueId());
+    }
+
+    /** A player who logs out must not keep a pending confirmation around. */
+    @EventHandler
+    public void onQuit(PlayerQuitEvent event) {
+        pendingQuitConfirms.remove(event.getPlayer().getUniqueId());
+    }
+
+    /** One pending quit confirmation: which world it was given in and when. */
+    private static final class PendingQuitConfirm {
+        private final String worldName;
+        private final long clickedAt;
+
+        private PendingQuitConfirm(String worldName, long clickedAt) {
+            this.worldName = worldName;
+            this.clickedAt = clickedAt;
+        }
     }
 }
