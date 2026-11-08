@@ -55,7 +55,7 @@ public class PkwItemInteractListener implements Listener {
                 pkwsRaceManager.settleByItem(player);
             } else if (item != null && ItemUtil.isQuitItem(item)) {
                 event.setCancelled(true);
-                pkwsRaceManager.abandon(player);
+                pkwsRaceManager.requestAbandonByItem(player);
             }
             return;
         }

@@ -51,6 +51,9 @@ import java.util.UUID;
 public final class PkwsRaceManager {
     private static final int RELAY_COUNT = 7;
     private static final int INITIAL_LIVES = 3;
+    /** Window in which a second right-click on the PKWS quit barrier confirms
+     * abandoning the running race. */
+    private static final long ABANDON_CONFIRM_WINDOW_MILLIS = 5_000L;
     /** Stage-time instants (seconds still remaining) that warn a contestant
      * who has not reached the current relay node yet about the life penalty. */
     private static final Set<Integer> LIFE_WARNING_SECONDS = Set.of(15, 5);
@@ -84,6 +87,10 @@ public final class PkwsRaceManager {
      * in-memory only and is retracted when the race ends or the observer
      * leaves the world. */
     private final Map<UUID, String> watcherWorlds = new HashMap<>();
+    /** Pending "abandon race" confirmations: player id → timestamp of the first
+     * right-click on the quit barrier. In-memory only; dropped when the race
+     * ends, the player stops being a contestant or he leaves the PKWS world. */
+    private final Map<UUID, Long> pendingAbandonConfirms = new HashMap<>();
 
     public PkwsRaceManager(JavaPlugin plugin, PkwWorldManager worldManager,
                            MapManager mapManager, PkwsTrackStore trackStore,
@@ -404,6 +411,8 @@ public final class PkwsRaceManager {
         }
         boolean observer = isRaceObserver(player, sourceWorldName);
         boolean countdownActive = countdowns.containsKey(sourceWorldName);
+        // A pending abandon confirmation never survives leaving the world.
+        pendingAbandonConfirms.remove(player.getUniqueId());
         // Observer flight and invisibility never survive leaving the PKWS
         // world.
         clearWatcherState(player);
@@ -920,12 +929,31 @@ public final class PkwsRaceManager {
         afterParticipantRemoved(race, null);
     }
 
+    /** Implements the PKWS quit item: the barrier needs a second right-click
+     * within {@link #ABANDON_CONFIRM_WINDOW_MILLIS}, the first click only asks
+     * for that confirmation. Other programmatic abandon paths (the quit
+     * command, a leaving cross-world teleport) keep abandoning immediately. */
+    public void requestAbandonByItem(Player player) {
+        if (player == null || player.getWorld() == null
+                || !worldManager.isPkwsWorld(player.getWorld())) {
+            return;
+        }
+        Race race = races.get(player.getWorld().getName());
+        boolean contestant = race != null && race.state == State.RUNNING
+                && race.participants.containsKey(player.getUniqueId());
+        if (contestant && !confirmAbandon(player)) {
+            return;
+        }
+        abandon(player);
+    }
+
     /** Implements the PKWS quit item. */
     public void abandon(Player player) {
         if (player == null || player.getWorld() == null
                 || !worldManager.isPkwsWorld(player.getWorld())) {
             return;
         }
+        pendingAbandonConfirms.remove(player.getUniqueId());
         String worldName = player.getWorld().getName();
         Race race = races.get(worldName);
         if (race != null && race.state == State.RUNNING
@@ -949,6 +977,22 @@ public final class PkwsRaceManager {
         clearWatcherState(player);
         player.setGameMode(GameMode.ADVENTURE);
         teleportToSpawn(player);
+    }
+
+    /**
+     * Records one right-click on the abandon barrier for a contestant.
+     *
+     * @return true when this click confirms a prompt shown within the window;
+     *         false when it only (re)starts the confirmation
+     */
+    private boolean confirmAbandon(Player player) {
+        long now = System.currentTimeMillis();
+        Long previous = pendingAbandonConfirms.put(player.getUniqueId(), now);
+        if (previous != null && now - previous <= ABANDON_CONFIRM_WINDOW_MILLIS) {
+            return true;
+        }
+        Msg.send(player, "再次右键确认放弃本场比赛（5 秒内有效）");
+        return false;
     }
 
     /** The last-survivor settlement item calls this method. */
@@ -1210,6 +1254,7 @@ public final class PkwsRaceManager {
             }
         }
         watcherWorlds.clear();
+        pendingAbandonConfirms.clear();
         races.clear();
         participantWorlds.clear();
         postRaceReturnPlayers.clear();
@@ -2045,6 +2090,8 @@ public final class PkwsRaceManager {
         }
         race.participants.remove(playerId);
         participantWorlds.remove(playerId);
+        // An eliminated contestant cannot confirm a stale abandon any more.
+        pendingAbandonConfirms.remove(playerId);
         Player player = Bukkit.getPlayer(playerId);
         if (player != null) {
             // An eliminated contestant keeps watching the race from inside the
@@ -2213,6 +2260,7 @@ public final class PkwsRaceManager {
             disconnectStore.remove(race.worldName, playerId);
         }
         participantWorlds.remove(playerId);
+        pendingAbandonConfirms.remove(playerId);
         Player player = Bukkit.getPlayer(playerId);
         if (player != null) {
             if (restoreAdventure) {
@@ -2410,6 +2458,7 @@ public final class PkwsRaceManager {
             return;
         }
         player.setGameMode(GameMode.ADVENTURE);
+        pendingAbandonConfirms.remove(player.getUniqueId());
         clearWatcherState(player);
         removePkwsItems(player);
         cleanupPkwsEffects(player);
