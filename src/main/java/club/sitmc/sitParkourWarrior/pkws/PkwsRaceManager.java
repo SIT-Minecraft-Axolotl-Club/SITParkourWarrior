@@ -79,9 +79,10 @@ public final class PkwsRaceManager {
      * restored across a server restart. */
     private final Map<String, Set<UUID>> postRaceReturnPlayers = new HashMap<>();
     /** Players currently observing a running race from inside the world. They
-     * fly in adventure mode, stay permanently invisible and are hidden from
-     * every other player. This is in-memory only and is retracted when the
-     * race ends or the observer leaves the world. */
+     * fly in adventure mode and stay permanently invisible for every other
+     * player, but the race never removes them from the player list. This is
+     * in-memory only and is retracted when the race ends or the observer
+     * leaves the world. */
     private final Map<UUID, String> watcherWorlds = new HashMap<>();
 
     public PkwsRaceManager(JavaPlugin plugin, PkwWorldManager worldManager,
@@ -286,7 +287,7 @@ public final class PkwsRaceManager {
             removePostRaceReturnMarker(race.worldName, player.getUniqueId());
             makeWatcher(player);
         } else {
-            // An idle world never keeps observer flight or hiding.
+            // An idle world never keeps observer flight or invisibility.
             clearWatcherState(player);
             Set<UUID> pendingReturns = postRaceReturnPlayers.get(race.worldName);
             boolean returnedAfterFinishedRace = pendingReturns != null
@@ -403,8 +404,8 @@ public final class PkwsRaceManager {
         }
         boolean observer = isRaceObserver(player, sourceWorldName);
         boolean countdownActive = countdowns.containsKey(sourceWorldName);
-        // Observer flight, invisibility and hiding never survive leaving the
-        // PKWS world.
+        // Observer flight and invisibility never survive leaving the PKWS
+        // world.
         clearWatcherState(player);
         Race race = races.get(sourceWorldName);
         if (race != null && race.state == State.RUNNING) {
@@ -801,12 +802,13 @@ public final class PkwsRaceManager {
     /**
      * Keeps a player who must not take part in the running race inside the
      * world as an observer instead of forcing him into spectator mode.
-     * Observers fly in adventure mode, stay permanently invisible and are
-     * hidden from every other player (including other observers).
+     * Observers fly in adventure mode and stay permanently invisible for every
+     * other player (including other observers) through a normal invisibility
+     * effect — they are never removed from the player list.
      *
      * <p>A player who selected spectator mode on his own keeps that game mode;
-     * the plugin only cleans his race items, hides him and never rewrites his
-     * game mode.</p>
+     * the plugin only cleans his race items and makes him invisible, and never
+     * rewrites his game mode.</p>
      */
     private void makeWatcher(Player player) {
         if (player == null || !player.isOnline() || player.getWorld() == null) {
@@ -838,12 +840,11 @@ public final class PkwsRaceManager {
                         PotionEffect.INFINITE_DURATION, 0, false, false, false));
             }
         }
-        hideWatcher(player, newlyBecameWatcher);
     }
 
     /**
-     * Retracts observer flight, invisibility and hiding for one player. Safe to
-     * call for players that never observed, and for offline players.
+     * Retracts observer flight and invisibility for one player. Safe to call
+     * for players that never observed, and for offline players.
      */
     private void clearWatcherState(Player player) {
         if (player == null) {
@@ -862,24 +863,12 @@ public final class PkwsRaceManager {
         showWatcher(player);
     }
 
-    /** Hides one observer from every other online player. */
-    private void hideWatcher(Player watcher, boolean force) {
-        if (plugin == null || !plugin.isEnabled()) {
-            return;
-        }
-        for (Player viewer : Bukkit.getOnlinePlayers()) {
-            if (viewer.getUniqueId().equals(watcher.getUniqueId())) {
-                continue;
-            }
-            // The force pass covers the transition itself; later passes only
-            // repair viewers that hid, joined or came back into range.
-            if (force || viewer.canSee(watcher)) {
-                viewer.hidePlayer(plugin, watcher);
-            }
-        }
-    }
-
-    /** Makes one observer visible again for every other online player. */
+    /**
+     * Makes one observer visible again for every other online player. The race
+     * itself only uses an invisibility effect, so this normally has nothing to
+     * undo; it stays as the retraction path for a hiding state left behind by
+     * an older build.
+     */
     private void showWatcher(Player watcher) {
         if (plugin == null || !plugin.isEnabled()) {
             return;
@@ -1212,8 +1201,8 @@ public final class PkwsRaceManager {
         if (disconnectStore != null) {
             disconnectStore.clearAll();
         }
-        // Plugin disable must not leave observer flight, invisibility or
-        // hiding behind for players that are still online.
+        // Plugin disable must not leave observer flight or invisibility behind
+        // for players that are still online.
         for (UUID watcherId : new ArrayList<>(watcherWorlds.keySet())) {
             Player watcher = Bukkit.getPlayer(watcherId);
             if (watcher != null) {
@@ -2059,7 +2048,8 @@ public final class PkwsRaceManager {
         Player player = Bukkit.getPlayer(playerId);
         if (player != null) {
             // An eliminated contestant keeps watching the race from inside the
-            // world: flying, invisible and hidden, but no longer racing.
+            // world: flying and invisible, but still listed for other players
+            // and no longer racing.
             makeWatcher(player);
             player.sendTitle("§4已淘汰", "§7无法继续比赛", 5, 40, 10);
             player.playSound(player.getLocation(), Sound.BLOCK_ANVIL_LAND,
@@ -2430,8 +2420,8 @@ public final class PkwsRaceManager {
 
     /** One reset path for every online player in a PKWS world, including
      * spectators and observers.
-     * Observer flight, invisibility and hiding are retracted together with the
-     * rest of the race state. */
+     * Observer flight and invisibility are retracted together with the rest of
+     * the race state. */
     private void restoreWorldPlayers(World world, UUID skipTeleport) {
         if (world == null) {
             return;
