@@ -90,8 +90,9 @@ public class PlayerMoveListener implements Listener {
 
         if (isPkws) {
             // Strict world split: PKWS never enters handlePkwMove or the
-            // non-PKW simple-level state machine.
-            pkwsRaceManager.handleMove(player, from, to);
+            // non-PKW simple-level state machine. The teleport landing marker
+            // tells the race manager that this move is not a walk.
+            pkwsRaceManager.handleMove(player, from, to, teleportArrival);
             return;
         }
 

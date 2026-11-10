@@ -163,6 +163,19 @@ public final class PkwsRaceManager {
 
     /** Handles the only movement path used by a marked PKWS world. */
     public void handleMove(Player player, Location from, Location to) {
+        handleMove(player, from, to, false);
+    }
+
+    /**
+     * Handles PKWS movement, including teleport landings. A teleport landing is
+     * not a walk: it never returns the player to a piece start, never counts as
+     * reaching a relay gate and never settles the race at the global end.
+     *
+     * @param teleportArrival true when this is the first move after an external
+     *                        teleport (command, plugin, menu or manual TP)
+     */
+    public void handleMove(Player player, Location from, Location to,
+                           boolean teleportArrival) {
         if (player == null || to == null || to.getWorld() == null
                 || !worldManager.isPkwsWorld(to.getWorld())) {
             return;
@@ -233,16 +246,19 @@ public final class PkwsRaceManager {
             return;
         }
         participant.lastLocation = to.clone();
+        // A teleport landing is not an arrival: remember the relay/end zones the
+        // player was dropped into until he actually walks out of them.
+        updateTeleportLandingGuards(race, participant, to, teleportArrival);
 
         PkwsTrack.Piece currentPiece = currentPiece(race, participant);
-        if (currentPiece != null && currentPiece.getRegion() != null
+        if (!teleportArrival && currentPiece != null && currentPiece.getRegion() != null
                 && to.getBlockY() < currentPiece.getRegion().getMinY()) {
             suppressLevelStartTriggerAfterFall(participant, currentPiece);
             teleportToCurrentStart(player, participant, currentPiece);
             participant.lastLocation = player.getLocation().clone();
             return;
         }
-        if (to.getBlock().getType() == Material.LAVA) {
+        if (!teleportArrival && to.getBlock().getType() == Material.LAVA) {
             if (currentPiece != null) {
                 suppressLevelStartTriggerAfterFall(participant, currentPiece);
                 teleportToCurrentStart(player, participant, currentPiece);
@@ -266,10 +282,61 @@ public final class PkwsRaceManager {
 
         PkwsTrack.Piece end = race.track.getPieces()
                 .get(race.track.getPieces().size() - 1);
-        if (!isInPieceEndZone(end, from) && isInPieceEndZone(end, to)) {
+        if (!participant.teleportEndZoneGuards.contains(race.track.getPieces().size() - 1)
+                && !isInPieceEndZone(end, from) && isInPieceEndZone(end, to)) {
             finishRace(race, player.getUniqueId(),
                     "第一名：" + player.getName() + " 到达全局终点，本局结束。", null);
         }
+    }
+
+    /**
+     * Keeps a teleport landing from being mistaken for an arrival. When the
+     * player is dropped into a relay start zone or into the global end zone,
+     * that track piece stays suppressed until he walks out of the zone again.
+     */
+    private void updateTeleportLandingGuards(Race race, Participant participant,
+                                             Location location, boolean teleportArrival) {
+        if (race == null || race.track == null || participant == null) {
+            return;
+        }
+        refreshTeleportLandingGuards(race, participant, location);
+        if (!teleportArrival) {
+            return;
+        }
+        for (RelayProgress relay : race.relays) {
+            if (isInPieceStartZone(relay.piece, location)) {
+                participant.teleportRelayZoneGuards.add(relay.pieceIndex);
+            }
+        }
+        if (!race.track.getPieces().isEmpty()) {
+            int endIndex = race.track.getPieces().size() - 1;
+            if (isInPieceEndZone(race.track.getPieces().get(endIndex), location)) {
+                participant.teleportEndZoneGuards.add(endIndex);
+            }
+        }
+    }
+
+    /** Drops every landing guard whose zone the player is no longer inside. */
+    private void refreshTeleportLandingGuards(Race race, Participant participant,
+                                              Location location) {
+        if (participant.teleportRelayZoneGuards.isEmpty()
+                && participant.teleportEndZoneGuards.isEmpty()) {
+            return;
+        }
+        if (race == null || race.track == null || location == null) {
+            return;
+        }
+        participant.teleportRelayZoneGuards.removeIf(pieceIndex ->
+                !isInPieceStartZone(trackPiece(race.track, pieceIndex), location));
+        participant.teleportEndZoneGuards.removeIf(pieceIndex ->
+                !isInPieceEndZone(trackPiece(race.track, pieceIndex), location));
+    }
+
+    private PkwsTrack.Piece trackPiece(PkwsTrack track, int pieceIndex) {
+        if (track == null || pieceIndex < 0 || pieceIndex >= track.getPieces().size()) {
+            return null;
+        }
+        return track.getPieces().get(pieceIndex);
     }
 
     /** Applies entry behavior after a world change, join or marker addition. */
@@ -427,26 +494,10 @@ public final class PkwsRaceManager {
         if (race != null && race.state == State.RUNNING) {
             Participant participant = race.participants.get(player.getUniqueId());
             if (participant != null) {
-                boolean stillInSourceWorld = player.getWorld() != null
-                        && sourceWorldName.equals(player.getWorld().getName());
-                if (!stillInSourceWorld) {
-                    // A world-change callback can be the first notification
-                    // for a cross-world transfer. Treat it as a voluntary
-                    // leave rather than saving a reconnect snapshot.
-                    race.participants.remove(player.getUniqueId());
-                    if (disconnectStore != null) {
-                        disconnectStore.remove(sourceWorldName, player.getUniqueId());
-                    }
-                    participantWorlds.remove(player.getUniqueId());
-                    cleanupPkwsEffects(player);
-                    removePkwsItems(player);
-                    Msg.send(player, "已退出 PKWS 比赛。");
-                    afterParticipantRemoved(race, player.getUniqueId());
-                    if (race.state == State.IDLE) {
-                        scheduleReturnToWorldSpawn(player, sourceWorldName);
-                    }
-                    return;
-                }
+                // Any way of leaving the world (quit, command, plugin or menu
+                // teleport) is never a voluntary abandonment: the participant
+                // keeps his place, lives and level/gate progress as a
+                // recoverable offline snapshot and continues on return.
                 if (participant.online) {
                     participant.online = false;
                     Location savedLocation = departureLocation;
@@ -665,8 +716,20 @@ public final class PkwsRaceManager {
         cleanupPkwsEffects(player);
         if (location != null && location.getWorld() != null
                 && race.worldName.equals(location.getWorld().getName())) {
-            player.setFallDistance(0f);
-            player.teleport(location);
+            // The restore teleport is part of the race itself, so it must not be
+            // treated as an external teleport landing by the movement checks.
+            boolean markInternal = sessionManager != null;
+            if (markInternal) {
+                sessionManager.beginInternalTeleport(player.getUniqueId());
+            }
+            try {
+                player.setFallDistance(0f);
+                player.teleport(location);
+            } finally {
+                if (markInternal) {
+                    sessionManager.endInternalTeleport(player.getUniqueId());
+                }
+            }
         }
         // Rebuild PKWS-owned hotbar items after the reconnect inventory has
         // been cleaned.  Quit/logout cleanup removes these items, and an
@@ -1766,6 +1829,7 @@ public final class PkwsRaceManager {
                                      Participant participant, Location location) {
         RelayProgress relay = relayForStage(race, race.currentStage);
         if (relay == null || relay.arrived.contains(player.getUniqueId())
+                || participant.teleportRelayZoneGuards.contains(relay.pieceIndex)
                 || !hasCompletedRelayApproach(race, participant, relay)
                 || !isInPieceStartZone(relay.piece, location)) {
             return;
@@ -2765,6 +2829,13 @@ public final class PkwsRaceManager {
         private boolean pausedLevelTimer;
         private long pausedLevelElapsedMs;
         private boolean pausedInsideLevelStart;
+        /**
+         * Track pieces whose relay start zone the player was teleported into.
+         * Arrival stays suppressed until he actually walks out of that zone.
+         */
+        private final Set<Integer> teleportRelayZoneGuards = new HashSet<>();
+        /** Track pieces whose end zone the player was teleported into. */
+        private final Set<Integer> teleportEndZoneGuards = new HashSet<>();
 
         private Participant(String lastKnownName) {
             this.lastKnownName = lastKnownName;
