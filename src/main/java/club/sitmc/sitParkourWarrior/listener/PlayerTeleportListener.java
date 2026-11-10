@@ -81,6 +81,11 @@ public class PlayerTeleportListener implements Listener {
         // after the PKWS cross-world leave check above.
         if (sessionManager.isInternalTeleport(player.getUniqueId())) return;
 
+        // External teleport (command, plugin, menu, manual OP teleport): the landing
+        // spot is not a walk, so it must never count as leaving a level region or as
+        // reaching an end zone. The move listener consumes this marker once.
+        sessionManager.markExternalTeleportArrival(player.getUniqueId());
+
         if (crossWorldPkws && !pkwsLeaveHandled) {
             if (pkwsRaceManager.isRunning(fromWorld.getName())) {
                 // A non-participant spectator still needs the normal PKWS

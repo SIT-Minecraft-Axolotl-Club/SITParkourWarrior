@@ -133,7 +133,7 @@ public final class SITParkourWarrior extends JavaPlugin {
         getServer().getPluginManager().registerEvents(new PlayerDeathListener(), this);
         getServer().getPluginManager().registerEvents(new PlayerRespawnListener(sessionManager, pkwsRaceManager), this);
         getServer().getPluginManager().registerEvents(new SelectionToolListener(selectionManager), this);
-        getServer().getPluginManager().registerEvents(new ItemLockListener(pkwWorldManager), this);
+        getServer().getPluginManager().registerEvents(new ItemLockListener(), this);
         getServer().getPluginManager().registerEvents(new WorldChangeListener(pkwWorldManager, sessionManager, recordsManager, visibilityManager, pkwsRaceManager), this);
         getServer().getPluginManager().registerEvents(new PkwItemInteractListener(sessionManager, mapManager, pkwWorldManager, courseLayoutAnalyzer, pkwsRaceManager), this);
         getServer().getPluginManager().registerEvents(new PlayerTeleportListener(sessionManager, pkwWorldManager,
