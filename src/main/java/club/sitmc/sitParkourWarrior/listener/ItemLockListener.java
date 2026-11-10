@@ -23,7 +23,9 @@ public class ItemLockListener implements Listener {
 
     @EventHandler
     public void onDrop(PlayerDropItemEvent event) {
-        if (!isProtectedWorld(event.getPlayer())) return;
+        // Judge by the item itself instead of the world: PKW items can end up in
+        // a non-PKW/PKWS world (e.g. the PKWS barrier survives leaving that world),
+        // and dropping one there would leave it behind for anyone to pick up.
         if (ItemUtil.isPkwItem(event.getItemDrop().getItemStack())) {
             event.setCancelled(true);
         }
