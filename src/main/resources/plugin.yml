@@ -12,7 +12,7 @@ commands:
   sitpkw:
     description: DynamicParkour main command
     usage: /sitpkw
-    aliases: [dp, dynamicparkour]
+    aliases: [dp, dynamicparkour, pk]
 permissions:
   dynamicparkour.admin:
     default: op
