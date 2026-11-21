@@ -221,7 +221,7 @@ DPCommand implements CommandExecutor, TabCompleter {
         Msg.send(sender, "/sitpkw setend [pos1|pos2]    设置终点（或终点区域的角点）");
         Msg.send(sender, "/sitpkw title <文本>  设置标题");
         Msg.send(sender, "/sitpkw subtitle [文本]  设置关卡副标题（省略参数清空）");
-        Msg.send(sender, "/sitpkw difficulty <easy|normal|hard|extreme> 设置难度");
+        Msg.send(sender, "/sitpkw difficulty <easy|normal|hard|expert|extreme> 设置难度");
         Msg.send(sender, "/sitpkw level orientation <关卡id> <NS|EW|reset> 设置 PKWS 朝向");
         Msg.send(sender, "/sitpkw level difficulty <关卡id> <1-16|reset> 设置 PKWS 难度");
         Msg.send(sender, "/sitpkw level weight <关卡id> <数值> 设置 PKWS 权重");
@@ -1589,7 +1589,7 @@ DPCommand implements CommandExecutor, TabCompleter {
             return true;
         }
         if (args.length < 2) {
-            Msg.send(sender, "用法: /sitpkw difficulty <easy|normal|hard|extreme>");
+            Msg.send(sender, "用法: /sitpkw difficulty <easy|normal|hard|expert|extreme>");
             return true;
         }
         Difficulty difficulty = Difficulty.fromString(args[1]);
@@ -2887,7 +2887,7 @@ DPCommand implements CommandExecutor, TabCompleter {
             return filter(args[1], Arrays.asList("easy", "normal", "hard"));
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("difficulty")) {
-            return filter(args[1], Arrays.asList("easy", "normal", "hard", "extreme"));
+            return filter(args[1], Arrays.asList("easy", "normal", "hard", "expert", "extreme"));
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("dynamic")) {
             return filter(args[1], Arrays.asList("addstate", "delstate", "interval", "list"));

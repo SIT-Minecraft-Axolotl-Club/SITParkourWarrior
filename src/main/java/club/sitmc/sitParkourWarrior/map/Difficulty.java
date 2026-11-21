@@ -6,6 +6,7 @@ public enum Difficulty {
     EASY(ChatColor.GREEN),
     NORMAL(ChatColor.YELLOW),
     HARD(ChatColor.RED),
+    EXPERT(ChatColor.DARK_RED),
     EXTREME(ChatColor.DARK_PURPLE);
 
     private final ChatColor titleColor;
