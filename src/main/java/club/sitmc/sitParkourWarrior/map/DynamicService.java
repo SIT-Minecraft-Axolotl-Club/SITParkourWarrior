@@ -253,9 +253,14 @@ public class DynamicService {
                 Clipboard mirrored = SchematicService.mirror(clipboard, deployment.getMirror(),
                         mirrorPlane, BlockVector3.at(pasteTarget.getBlockX(),
                                 pasteTarget.getBlockY(), pasteTarget.getBlockZ()));
-                if (mirrored != null) {
-                    clipboard = mirrored;
+                if (mirrored == null) {
+                    // 镜像失败时宁可不轮换，也不能把未镜像的裁剪板贴回镜像件，
+                    // 否则结构与仍按镜像生成的判定框就对不上了。
+                    plugin.getLogger().warning("Mirror failed for " + fileName + " on map "
+                            + map.getId() + ", skipping this rotation.");
+                    return;
                 }
+                clipboard = mirrored;
             }
             World weWorld = com.sk89q.worldedit.bukkit.BukkitAdapter.adapt(bukkitWorld);
             try (EditSession editSession = WorldEdit.getInstance().newEditSessionBuilder()
@@ -284,9 +289,12 @@ public class DynamicService {
 
     private List<BlockChange> collectChanges(Clipboard clipboard, org.bukkit.World world, Location origin) {
         List<BlockChange> changes = new ArrayList<>();
-        BlockVector3 min = clipboard.getRegion().getMinimumPoint();
+        // The paste aligns the clipboard origin onto the paste target, so block
+        // world positions have to be derived from the origin as well — not from
+        // the region minimum, which differs from the origin on mirrored copies.
+        BlockVector3 reference = clipboard.getOrigin();
         for (BlockVector3 vec : clipboard.getRegion()) {
-            BlockVector3 offset = vec.subtract(min);
+            BlockVector3 offset = vec.subtract(reference);
             Location loc = origin.clone().add(offset.x(), offset.y(), offset.z());
             BlockData oldData = world.getBlockAt(loc).getBlockData();
             BlockData newData = com.sk89q.worldedit.bukkit.BukkitAdapter.adapt(clipboard.getFullBlock(vec));

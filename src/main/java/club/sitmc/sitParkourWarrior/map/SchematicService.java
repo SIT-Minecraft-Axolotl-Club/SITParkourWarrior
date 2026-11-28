@@ -109,8 +109,9 @@ public class SchematicService {
      * coordinate on {@code axis} (both in world coordinates); it is the same
      * plane the level's points are mirrored on. The paste alignment point
      * stays the box's minimum corner and the reflected copy keeps the original
-     * origin and bounding box, so the pasted structure occupies exactly the
-     * same space as an unmirrored paste.</p>
+     * origin, so every reflected block lands exactly on its mirrored position
+     * inside the paste box and the mirrored copy covers only the mirrored
+     * footprint of the schematic.</p>
      */
     public boolean pasteSchematicMirrored(File schemFile, Location origin, MirrorAxis axis, int planeSum) {
         if (schemFile == null || origin == null || origin.getWorld() == null) {
@@ -160,9 +161,10 @@ public class SchematicService {
      * paste target {@code pasteTo}.
      *
      * <p>{@code planeSum} is the sum of the paste box's minimum and maximum
-     * coordinate on {@code axis}. The copy keeps the original origin, so
-     * pasting it at {@code pasteTo} covers exactly the same space as an
-     * unmirrored paste while every block is flipped across that plane.</p>
+     * coordinate on {@code axis}. The copy keeps the original origin and is
+     * trimmed to the mirrored box, so pasting it at {@code pasteTo} flips every
+     * block across that plane without clearing any space the unmirrored
+     * schematic would not touch.</p>
      *
      * Returns {@code null} when the reflection cannot be built.
      */
@@ -188,29 +190,27 @@ public class SchematicService {
             int sourceMax = alongX ? max.getX() : max.getZ();
             int flippedMin = sum - sourceMax;
             int flippedMax = sum - sourceMin;
-            if (flippedMin > sourceMax || flippedMax < sourceMin) {
-                return null;
-            }
-            // Only the flipped range receives blocks: its mirrored source stays
-            // inside the clipboard, everything else is air anyway.
+            // No overlap check here: the mirrored extent is read through the
+            // inverse transform, so every block of the flipped box maps back
+            // inside the source box. Rejecting a box that does not overlap its
+            // own mirror image would silently drop the mirroring of any state
+            // whose box sits entirely on one side of the level's centre plane.
+            // The mirrored copy covers exactly the flipped box and nothing else:
+            // that is the mirrored footprint of the source box, so the paste
+            // clears/pastes the same amount of space an unmirrored paste of this
+            // clipboard would. Widening the result to the union of the original
+            // and flipped box would write air over everything in between, wiping
+            // level structure the state does not own on every rotation.
             CuboidRegion copyRegion = alongX
                     ? new CuboidRegion(BlockVector3.at(flippedMin, min.getY(), min.getZ()),
                             BlockVector3.at(flippedMax, max.getY(), max.getZ()))
                     : new CuboidRegion(BlockVector3.at(min.getX(), min.getY(), flippedMin),
                             BlockVector3.at(max.getX(), max.getY(), flippedMax));
-            // Keep the union of the original and flipped box, so a schematic box
-            // that is not centred on the paste box can still hold every block.
-            BlockVector3 resultMin = alongX
-                    ? BlockVector3.at(Math.min(sourceMin, flippedMin), min.getY(), min.getZ())
-                    : BlockVector3.at(min.getX(), min.getY(), Math.min(sourceMin, flippedMin));
-            BlockVector3 resultMax = alongX
-                    ? BlockVector3.at(Math.max(sourceMax, flippedMax), max.getY(), max.getZ())
-                    : BlockVector3.at(max.getX(), max.getY(), Math.max(sourceMax, flippedMax));
             AffineTransform transform = alongX
                     ? new AffineTransform(-1, 0, 0, sum, 0, 1, 0, 0, 0, 0, 1, 0)
                     : new AffineTransform(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, sum);
             BlockTransformExtent mirroredExtent = new BlockTransformExtent(clipboard, transform);
-            BlockArrayClipboard result = new BlockArrayClipboard(new CuboidRegion(resultMin, resultMax));
+            BlockArrayClipboard result = new BlockArrayClipboard(copyRegion.clone());
             result.setOrigin(origin);
             ForwardExtentCopy copy = new ForwardExtentCopy(mirroredExtent, copyRegion, result,
                     copyRegion.getMinimumPoint());
