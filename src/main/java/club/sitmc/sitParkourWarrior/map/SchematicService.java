@@ -102,11 +102,17 @@ public class SchematicService {
     }
 
     /**
-     * Pastes a schematic with every block reflected across the given axis.
-     * The reflected copy keeps the original bounding box, so the pasted
-     * structure occupies exactly the same space as an unmirrored paste.
+     * Pastes a schematic with every block reflected across the mirror plane
+     * that runs through the middle of the box being pasted into.
+     *
+     * <p>{@code planeSum} is the sum of that box's minimum and maximum
+     * coordinate on {@code axis} (both in world coordinates); it is the same
+     * plane the level's points are mirrored on. The paste alignment point
+     * stays the box's minimum corner and the reflected copy keeps the original
+     * origin and bounding box, so the pasted structure occupies exactly the
+     * same space as an unmirrored paste.</p>
      */
-    public boolean pasteSchematicMirrored(File schemFile, Location origin, MirrorAxis axis) {
+    public boolean pasteSchematicMirrored(File schemFile, Location origin, MirrorAxis axis, int planeSum) {
         if (schemFile == null || origin == null || origin.getWorld() == null) {
             return false;
         }
@@ -120,7 +126,9 @@ public class SchematicService {
         org.bukkit.World bukkitWorld = origin.getWorld();
         World weWorld = com.sk89q.worldedit.bukkit.BukkitAdapter.adapt(bukkitWorld);
         try (FileInputStream fis = new FileInputStream(schemFile); ClipboardReader reader = format.getReader(fis)) {
-            Clipboard clipboard = mirror(reader.read(), axis);
+            BlockVector3 pasteTo = BlockVector3.at(origin.getBlockX(), origin.getBlockY(),
+                    origin.getBlockZ());
+            Clipboard clipboard = mirror(reader.read(), axis, planeSum, pasteTo);
             if (clipboard == null) {
                 return false;
             }
@@ -147,29 +155,65 @@ public class SchematicService {
     }
 
     /**
-     * Returns a copy of the clipboard reflected across the centre of its own
-     * bounding box, so the bounding box itself does not change.
+     * Returns a copy of the clipboard reflected across the same mirror plane
+     * the level's points use, expressed in clipboard coordinates through the
+     * paste target {@code pasteTo}.
+     *
+     * <p>{@code planeSum} is the sum of the paste box's minimum and maximum
+     * coordinate on {@code axis}. The copy keeps the original origin, so
+     * pasting it at {@code pasteTo} covers exactly the same space as an
+     * unmirrored paste while every block is flipped across that plane.</p>
+     *
      * Returns {@code null} when the reflection cannot be built.
      */
-    public static Clipboard mirror(Clipboard clipboard, MirrorAxis axis) {
+    public static Clipboard mirror(Clipboard clipboard, MirrorAxis axis, int planeSum, BlockVector3 pasteTo) {
         if (clipboard == null || axis == null || axis == MirrorAxis.NONE) {
             return clipboard;
+        }
+        if (pasteTo == null) {
+            return null;
         }
         try {
             com.sk89q.worldedit.regions.Region region = clipboard.getRegion();
             BlockVector3 min = region.getMinimumPoint();
             BlockVector3 max = region.getMaximumPoint();
-            int sum = axis == MirrorAxis.X ? min.getX() + max.getX() : min.getZ() + max.getZ();
-            AffineTransform transform = axis == MirrorAxis.X
+            BlockVector3 origin = clipboard.getOrigin();
+            boolean alongX = axis == MirrorAxis.X;
+            // Pasting aligns the clipboard origin onto pasteTo, so the world
+            // plane planeSum is this plane in clipboard coordinates.
+            int sum = alongX
+                    ? planeSum - 2 * pasteTo.getX() + 2 * origin.getX()
+                    : planeSum - 2 * pasteTo.getZ() + 2 * origin.getZ();
+            int sourceMin = alongX ? min.getX() : min.getZ();
+            int sourceMax = alongX ? max.getX() : max.getZ();
+            int flippedMin = sum - sourceMax;
+            int flippedMax = sum - sourceMin;
+            if (flippedMin > sourceMax || flippedMax < sourceMin) {
+                return null;
+            }
+            // Only the flipped range receives blocks: its mirrored source stays
+            // inside the clipboard, everything else is air anyway.
+            CuboidRegion copyRegion = alongX
+                    ? new CuboidRegion(BlockVector3.at(flippedMin, min.getY(), min.getZ()),
+                            BlockVector3.at(flippedMax, max.getY(), max.getZ()))
+                    : new CuboidRegion(BlockVector3.at(min.getX(), min.getY(), flippedMin),
+                            BlockVector3.at(max.getX(), max.getY(), flippedMax));
+            // Keep the union of the original and flipped box, so a schematic box
+            // that is not centred on the paste box can still hold every block.
+            BlockVector3 resultMin = alongX
+                    ? BlockVector3.at(Math.min(sourceMin, flippedMin), min.getY(), min.getZ())
+                    : BlockVector3.at(min.getX(), min.getY(), Math.min(sourceMin, flippedMin));
+            BlockVector3 resultMax = alongX
+                    ? BlockVector3.at(Math.max(sourceMax, flippedMax), max.getY(), max.getZ())
+                    : BlockVector3.at(max.getX(), max.getY(), Math.max(sourceMax, flippedMax));
+            AffineTransform transform = alongX
                     ? new AffineTransform(-1, 0, 0, sum, 0, 1, 0, 0, 0, 0, 1, 0)
                     : new AffineTransform(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, sum);
             BlockTransformExtent mirroredExtent = new BlockTransformExtent(clipboard, transform);
-            BlockArrayClipboard result = new BlockArrayClipboard(region);
-            BlockVector3 origin = clipboard.getOrigin();
-            result.setOrigin(axis == MirrorAxis.X
-                    ? BlockVector3.at(sum - origin.getX(), origin.getY(), origin.getZ())
-                    : BlockVector3.at(origin.getX(), origin.getY(), sum - origin.getZ()));
-            ForwardExtentCopy copy = new ForwardExtentCopy(mirroredExtent, region, result, min);
+            BlockArrayClipboard result = new BlockArrayClipboard(new CuboidRegion(resultMin, resultMax));
+            result.setOrigin(origin);
+            ForwardExtentCopy copy = new ForwardExtentCopy(mirroredExtent, copyRegion, result,
+                    copyRegion.getMinimumPoint());
             Operations.complete(copy);
             return result;
         } catch (Throwable t) {

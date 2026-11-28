@@ -241,10 +241,18 @@ public class DynamicService {
 
         try (FileInputStream fis = new FileInputStream(schemFile); ClipboardReader reader = format.getReader(fis)) {
             Clipboard clipboard = reader.read();
-            // Mirror生成的关卡保持左右镜像：状态轮转必须使用同一镜像轴，
-            // 否则一次轮转就会把布局翻回原样。
+            Location pasteTarget = new Location(bukkitWorld, region.getMinX(), region.getMinY(),
+                    region.getMinZ());
+            // Mirror生成的关卡保持左右镜像：状态轮转必须使用同一镜像轴，并用与
+            // 起点/终点判定框相同的关卡区域镜像平面，否则一次轮转就会把布局
+            // 翻回原样或整体沿镜像轴偏移。
             if (deployment.getMirror() != MirrorAxis.NONE) {
-                Clipboard mirrored = SchematicService.mirror(clipboard, deployment.getMirror());
+                int mirrorPlane = deployment.getMirror() == MirrorAxis.X
+                        ? region.getMinX() + region.getMaxX()
+                        : region.getMinZ() + region.getMaxZ();
+                Clipboard mirrored = SchematicService.mirror(clipboard, deployment.getMirror(),
+                        mirrorPlane, BlockVector3.at(pasteTarget.getBlockX(),
+                                pasteTarget.getBlockY(), pasteTarget.getBlockZ()));
                 if (mirrored != null) {
                     clipboard = mirrored;
                 }
@@ -256,7 +264,7 @@ public class DynamicService {
                 editSession.setTrackingHistory(false);
                 tryDisableSideEffects(editSession);
 
-                Location origin = new Location(bukkitWorld, region.getMinX(), region.getMinY(), region.getMinZ());
+                Location origin = pasteTarget;
                 List<BlockChange> changes = collectChanges(clipboard, bukkitWorld, origin);
                 ClipboardHolder holder = new ClipboardHolder(clipboard);
                 Operation operation = holder.createPaste(editSession)

@@ -500,9 +500,18 @@ public final class PkwsGenerationService {
             }
             Location pasteOrigin = new Location(job.plan.world, piece.record.getRegion().getMinX(),
                     piece.record.getRegion().getMinY(), piece.record.getRegion().getMinZ());
-            boolean pasted = piece.mirrorAxis == MirrorAxis.NONE
-                    ? schematicService.pasteSchematic(piece.schematic, pasteOrigin)
-                    : schematicService.pasteSchematicMirrored(piece.schematic, pasteOrigin, piece.mirrorAxis);
+            boolean pasted;
+            if (piece.mirrorAxis == MirrorAxis.NONE) {
+                pasted = schematicService.pasteSchematic(piece.schematic, pasteOrigin);
+            } else {
+                // 方块与起点/终点/判定框必须用同一个镜像平面：关卡区域沿镜像轴的居中平面。
+                Region pieceRegion = piece.record.getRegion();
+                int mirrorPlane = piece.mirrorAxis == MirrorAxis.X
+                        ? pieceRegion.getMinX() + pieceRegion.getMaxX()
+                        : pieceRegion.getMinZ() + pieceRegion.getMaxZ();
+                pasted = schematicService.pasteSchematicMirrored(piece.schematic, pasteOrigin,
+                        piece.mirrorAxis, mirrorPlane);
+            }
             if (!pasted) {
                 failGeneration(job, "第" + (job.index + 1) + "/33 块粘贴失败：" + piece.record.getSourceId());
                 return;

@@ -3,9 +3,10 @@ package club.sitmc.sitParkourWarrior.map;
 /**
  * Mirror axis for generated PKWS track pieces.
  *
- * <p>Mirroring reflects the content of a piece across the centre of its own
- * bounding box, so the footprint, the neighbouring gaps and the 8-block
- * connection to the previous/next piece never change.</p>
+ * <p>Mirroring reflects the content of a piece across the centre plane of the
+ * level region along this axis — the same plane its points are mirrored on —
+ * so the footprint, the neighbouring gaps and the 8-block connection to the
+ * previous/next piece never change.</p>
  */
 public enum MirrorAxis {
     /** Not mirrored. */
