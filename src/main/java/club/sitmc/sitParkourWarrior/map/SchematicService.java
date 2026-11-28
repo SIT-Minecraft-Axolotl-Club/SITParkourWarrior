@@ -166,6 +166,11 @@ public class SchematicService {
      * block across that plane without clearing any space the unmirrored
      * schematic would not touch.</p>
      *
+     * <p>Every block is read at the reflected coordinate inside the source
+     * clipboard and its block state is reflected with the same transform, so the
+     * structure itself changes place and not only the facing of stairs, torches
+     * and other directional blocks.</p>
+     *
      * Returns {@code null} when the reflection cannot be built.
      */
     public static Clipboard mirror(Clipboard clipboard, MirrorAxis axis, int planeSum, BlockVector3 pasteTo) {
@@ -190,9 +195,9 @@ public class SchematicService {
             int sourceMax = alongX ? max.getX() : max.getZ();
             int flippedMin = sum - sourceMax;
             int flippedMax = sum - sourceMin;
-            // No overlap check here: the mirrored extent is read through the
-            // inverse transform, so every block of the flipped box maps back
-            // inside the source box. Rejecting a box that does not overlap its
+            // No overlap check here: every block of the flipped box is read at
+            // the reflected source coordinate, so it always maps back inside the
+            // source box. Rejecting a box that does not overlap its
             // own mirror image would silently drop the mirroring of any state
             // whose box sits entirely on one side of the level's centre plane.
             // The mirrored copy covers exactly the flipped box and nothing else:
@@ -209,12 +214,28 @@ public class SchematicService {
             AffineTransform transform = alongX
                     ? new AffineTransform(-1, 0, 0, sum, 0, 1, 0, 0, 0, 0, 1, 0)
                     : new AffineTransform(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, sum);
-            BlockTransformExtent mirroredExtent = new BlockTransformExtent(clipboard, transform);
             BlockArrayClipboard result = new BlockArrayClipboard(copyRegion.clone());
             result.setOrigin(origin);
-            ForwardExtentCopy copy = new ForwardExtentCopy(mirroredExtent, copyRegion, result,
-                    copyRegion.getMinimumPoint());
-            Operations.complete(copy);
+            // BlockTransformExtent only rewrites block states, it does not remap
+            // coordinates. Feeding it to a forward copy therefore copies every
+            // block at its original position and only flips the facing of stairs,
+            // torches and the like. Read the source at the reflected coordinate
+            // and reflect the state read there instead, so each block really
+            // lands on its mirrored position inside the mirrored box.
+            BlockVector3 copyMin = copyRegion.getMinimumPoint();
+            BlockVector3 copyMax = copyRegion.getMaximumPoint();
+            for (int y = copyMin.getY(); y <= copyMax.getY(); y++) {
+                for (int z = copyMin.getZ(); z <= copyMax.getZ(); z++) {
+                    for (int x = copyMin.getX(); x <= copyMax.getX(); x++) {
+                        BlockVector3 target = BlockVector3.at(x, y, z);
+                        BlockVector3 source = alongX
+                                ? BlockVector3.at(sum - x, y, z)
+                                : BlockVector3.at(x, y, sum - z);
+                        result.setBlock(target,
+                                BlockTransformExtent.transform(clipboard.getFullBlock(source), transform));
+                    }
+                }
+            }
             return result;
         } catch (Throwable t) {
             return null;
