@@ -15,6 +15,7 @@ public class ParkourMap {
     private PkwsOrientation pkwsOrientation;
     private Integer pkwsDifficulty;
     private int pkwsWeight;
+    private boolean pkwsMirrorAllowed;
     private boolean pkwsMetadataPresent;
     private Region region;
     private PointLocation start;
@@ -93,6 +94,16 @@ public class ParkourMap {
         this.pkwsMetadataPresent = true;
     }
 
+    /** Whether this level may be randomly mirrored when a PKWS track is generated. */
+    public boolean isPkwsMirrorAllowed() {
+        return pkwsMirrorAllowed;
+    }
+
+    public void setPkwsMirrorAllowed(boolean mirrorAllowed) {
+        this.pkwsMirrorAllowed = mirrorAllowed;
+        this.pkwsMetadataPresent = true;
+    }
+
     /** True after a PKWS field was loaded or explicitly edited. */
     public boolean hasPkwsMetadata() {
         return pkwsMetadataPresent;
@@ -103,10 +114,11 @@ public class ParkourMap {
      * new PKWS metadata write.  The caller has already validated the values.
      */
     public void loadPkwsMetadata(PkwsOrientation orientation, Integer difficulty,
-                                 int weight, boolean present) {
+                                 int weight, boolean mirrorAllowed, boolean present) {
         this.pkwsOrientation = orientation;
         this.pkwsDifficulty = difficulty;
         this.pkwsWeight = Math.max(0, weight);
+        this.pkwsMirrorAllowed = mirrorAllowed;
         this.pkwsMetadataPresent = present;
     }
 

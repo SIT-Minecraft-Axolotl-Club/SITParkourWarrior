@@ -241,6 +241,14 @@ public class DynamicService {
 
         try (FileInputStream fis = new FileInputStream(schemFile); ClipboardReader reader = format.getReader(fis)) {
             Clipboard clipboard = reader.read();
+            // Mirror生成的关卡保持左右镜像：状态轮转必须使用同一镜像轴，
+            // 否则一次轮转就会把布局翻回原样。
+            if (deployment.getMirror() != MirrorAxis.NONE) {
+                Clipboard mirrored = SchematicService.mirror(clipboard, deployment.getMirror());
+                if (mirrored != null) {
+                    clipboard = mirrored;
+                }
+            }
             World weWorld = com.sk89q.worldedit.bukkit.BukkitAdapter.adapt(bukkitWorld);
             try (EditSession editSession = WorldEdit.getInstance().newEditSessionBuilder()
                     .world(weWorld)

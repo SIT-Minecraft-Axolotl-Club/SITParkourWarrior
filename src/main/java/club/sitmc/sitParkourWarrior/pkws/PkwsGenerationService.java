@@ -5,6 +5,7 @@ import club.sitmc.sitParkourWarrior.map.Deployment;
 import club.sitmc.sitParkourWarrior.map.DynamicState;
 import club.sitmc.sitParkourWarrior.map.DynamicService;
 import club.sitmc.sitParkourWarrior.map.MapManager;
+import club.sitmc.sitParkourWarrior.map.MirrorAxis;
 import club.sitmc.sitParkourWarrior.map.NodeType;
 import club.sitmc.sitParkourWarrior.map.ParkourMap;
 import club.sitmc.sitParkourWarrior.map.PkwsOrientation;
@@ -42,6 +43,8 @@ public final class PkwsGenerationService {
     private static final int PIECE_COUNT = 33;
     /** Uniform end-point -> next start-point spacing for all 32 joins. */
     private static final int GAP_BLOCKS = 8;
+    /** Chance that a level allowing mirroring is actually mirrored per pick. */
+    private static final double MIRROR_CHANCE = 0.5D;
 
     private final SITParkourWarrior plugin;
     private final MapManager mapManager;
@@ -297,7 +300,7 @@ public final class PkwsGenerationService {
         int targetZ = world.getSpawnLocation().getBlockZ();
 
         PreparedPiece startPiece = preparePiece(start, PkwsTrack.PieceType.START,
-                0, 0, worldName, targetX, targetY, targetZ, 0);
+                0, 0, worldName, targetX, targetY, targetZ, 0, false);
         if (startPiece == null) {
             Msg.send(sender, "生成中止：全局起点素材不完整。");
             return null;
@@ -327,8 +330,12 @@ public final class PkwsGenerationService {
                 }
                 ParkourMap level = weightedRandom(candidates);
                 usedLevelTitles.add(normalizedTitle(level));
+                // Only levels whose mirror switch is on take part in the 50%
+                // roll, and each picked level is decided independently.
+                boolean mirrored = level.isPkwsMirrorAllowed()
+                        && ThreadLocalRandom.current().nextDouble() < MIRROR_CHANCE;
                 PreparedPiece prepared = preparePiece(level, PkwsTrack.PieceType.LEVEL,
-                        segment, position, worldName, targetX, targetY, targetZ, 0);
+                        segment, position, worldName, targetX, targetY, targetZ, 0, mirrored);
                 if (prepared == null) {
                     Msg.send(sender, "生成中止：第" + segment + "段第" + position
                             + "关的区域、起点、终点或状态0 schematic 不完整。");
@@ -343,7 +350,7 @@ public final class PkwsGenerationService {
             if (segment <= 7) {
                 ParkourMap relay = randomItem(relayPool);
                 PreparedPiece prepared = preparePiece(relay, PkwsTrack.PieceType.RELAY,
-                        segment, 4, worldName, targetX, targetY, targetZ, 0);
+                        segment, 4, worldName, targetX, targetY, targetZ, 0, false);
                 if (prepared == null) {
                     Msg.send(sender, "生成中止：第" + segment + "段后的中继节点素材不完整。");
                     return null;
@@ -357,7 +364,7 @@ public final class PkwsGenerationService {
 
         ParkourMap end = randomItem(endPool);
         PreparedPiece endPiece = preparePiece(end, PkwsTrack.PieceType.END,
-                8, 4, worldName, targetX, targetY, targetZ, 0);
+                8, 4, worldName, targetX, targetY, targetZ, 0, false);
         if (endPiece == null) {
             Msg.send(sender, "生成中止：全局终点素材不完整。");
             return null;
@@ -385,7 +392,7 @@ public final class PkwsGenerationService {
     private PreparedPiece preparePiece(ParkourMap map, PkwsTrack.PieceType type,
                                        int segment, int position, String worldName,
                                        int targetX, int targetY, int targetZ,
-                                       int stateIndex) {
+                                       int stateIndex, boolean mirrored) {
         if (!isPlaceable(map, stateIndex)) {
             return null;
         }
@@ -398,8 +405,20 @@ public final class PkwsGenerationService {
         Region region = new Region(worldName,
                 template.getMinX() + offsetX, template.getMinY() + offsetY, template.getMinZ() + offsetZ,
                 template.getMaxX() + offsetX, template.getMaxY() + offsetY, template.getMaxZ() + offsetZ);
+        // The chain anchor always uses the unmirrored end point, so mirroring
+        // never moves the next piece and the 8-block gaps stay identical.
+        PointLocation anchorEnd = translate(sourceEnd, worldName, offsetX, offsetY, offsetZ);
         PointLocation start = translate(sourceStart, worldName, offsetX, offsetY, offsetZ);
-        PointLocation end = translate(sourceEnd, worldName, offsetX, offsetY, offsetZ);
+        PointLocation end = anchorEnd;
+        MirrorAxis mirrorAxis = MirrorAxis.NONE;
+        if (mirrored) {
+            // EW levels travel along X and are flipped along Z (north-south);
+            // NS levels travel along Z and are flipped along X (east-west).
+            mirrorAxis = map.getPkwsOrientation() == PkwsOrientation.NS
+                    ? MirrorAxis.X : MirrorAxis.Z;
+            start = mirrorPoint(start, region, mirrorAxis);
+            end = mirrorPoint(end, region, mirrorAxis);
+        }
         DynamicState state = map.getDynamicData().getStates().get(stateIndex);
         File schematic = new File(mapManager.getMapFolder(map), state.getFile());
         if (!schematic.isFile()) {
@@ -411,7 +430,28 @@ public final class PkwsGenerationService {
         PkwsTrack.Piece record = new PkwsTrack.Piece(type, segment, position, map.getId(), map.getTitle(),
                 map.getPkwsDifficulty(), map.getPkwsWeight(), region, start, end, gateState,
                 deploymentId);
-        return new PreparedPiece(record, schematic);
+        return new PreparedPiece(record, schematic, mirrorAxis, anchorEnd);
+    }
+
+    /**
+     * Reflects a point across the centre of the given box, keeping it inside
+     * that box, and mirrors its yaw so the player still faces along the level.
+     */
+    private PointLocation mirrorPoint(PointLocation point, Region bounds, MirrorAxis axis) {
+        if (point == null || bounds == null || axis == null || axis == MirrorAxis.NONE) {
+            return point;
+        }
+        double x = point.getX();
+        double z = point.getZ();
+        float yaw = point.getYaw();
+        if (axis == MirrorAxis.X) {
+            x = bounds.getMinX() + bounds.getMaxX() - x;
+            yaw = -yaw;
+        } else {
+            z = bounds.getMinZ() + bounds.getMaxZ() - z;
+            yaw = 180.0F - yaw;
+        }
+        return new PointLocation(point.getWorldName(), x, point.getY(), z, yaw, point.getPitch());
     }
 
     private boolean isPlaceable(ParkourMap map, int stateIndex) {
@@ -458,13 +498,16 @@ public final class PkwsGenerationService {
                 failGeneration(job, "第" + (job.index + 1) + "/33 块加载目标区块失败。");
                 return;
             }
-            if (!schematicService.pasteSchematic(piece.schematic,
-                    new Location(job.plan.world, piece.record.getRegion().getMinX(),
-                            piece.record.getRegion().getMinY(), piece.record.getRegion().getMinZ()))) {
+            Location pasteOrigin = new Location(job.plan.world, piece.record.getRegion().getMinX(),
+                    piece.record.getRegion().getMinY(), piece.record.getRegion().getMinZ());
+            boolean pasted = piece.mirrorAxis == MirrorAxis.NONE
+                    ? schematicService.pasteSchematic(piece.schematic, pasteOrigin)
+                    : schematicService.pasteSchematicMirrored(piece.schematic, pasteOrigin, piece.mirrorAxis);
+            if (!pasted) {
                 failGeneration(job, "第" + (job.index + 1) + "/33 块粘贴失败：" + piece.record.getSourceId());
                 return;
             }
-            if (!registerDeployment(piece.record)) {
+            if (!registerDeployment(piece)) {
                 failGeneration(job, "第" + (job.index + 1) + "/33 块运行时部署登记失败："
                         + piece.record.getSourceId());
                 return;
@@ -516,8 +559,12 @@ public final class PkwsGenerationService {
      * /sitpkw deploy.  The owning ParkourMap supplies the source id and node
      * type; the deployment carries the translated runtime region and points.
      */
-    private boolean registerDeployment(PkwsTrack.Piece piece) {
-        if (piece == null || piece.getDeploymentId() == null
+    private boolean registerDeployment(PreparedPiece prepared) {
+        if (prepared == null) {
+            return false;
+        }
+        PkwsTrack.Piece piece = prepared.record;
+        if (piece.getDeploymentId() == null
                 || piece.getDeploymentId().isBlank()) {
             return false;
         }
@@ -529,28 +576,42 @@ public final class PkwsGenerationService {
         Deployment existing = sourceMap.getDeployment(piece.getDeploymentId());
         if (existing == null) {
             // preparePiece anchors the generated copy at the source map's
-            // start point, exactly like the normal deploy command.  Use the
-            // same anchor for custom start/end AABBs; region-min offsets are
-            // wrong when a template point is not its region's minimum corner.
+            // start point, exactly like the normal deploy command.  The same
+            // anchor offset is used for custom start/end AABBs; the region
+            // difference always equals that anchor offset.
+            Region templateRegion = sourceMap.getRegion();
             PointLocation sourceStart = sourceMap.getStart();
-            int offsetX = sourceStart == null ? 0
-                    : piece.getStart().getBlockX() - sourceStart.getBlockX();
-            int offsetY = sourceStart == null ? 0
-                    : piece.getStart().getBlockY() - sourceStart.getBlockY();
-            int offsetZ = sourceStart == null ? 0
-                    : piece.getStart().getBlockZ() - sourceStart.getBlockZ();
+            int offsetX;
+            int offsetY;
+            int offsetZ;
+            if (templateRegion != null) {
+                offsetX = piece.getRegion().getMinX() - templateRegion.getMinX();
+                offsetY = piece.getRegion().getMinY() - templateRegion.getMinY();
+                offsetZ = piece.getRegion().getMinZ() - templateRegion.getMinZ();
+            } else {
+                offsetX = sourceStart == null ? 0
+                        : piece.getStart().getBlockX() - sourceStart.getBlockX();
+                offsetY = sourceStart == null ? 0
+                        : piece.getStart().getBlockY() - sourceStart.getBlockY();
+                offsetZ = sourceStart == null ? 0
+                        : piece.getStart().getBlockZ() - sourceStart.getBlockZ();
+            }
             String worldName = piece.getRegion().getWorldName();
-            PointLocation startPos1 = translatePointOrNull(sourceMap.getStartPos1(),
+            PointLocation startPos1 = translatePointOrNull(
+                    mirrorForDeployment(prepared.mirrorAxis, sourceMap.getStartPos1(), templateRegion),
                     worldName, offsetX, offsetY, offsetZ);
-            PointLocation startPos2 = translatePointOrNull(sourceMap.getStartPos2(),
+            PointLocation startPos2 = translatePointOrNull(
+                    mirrorForDeployment(prepared.mirrorAxis, sourceMap.getStartPos2(), templateRegion),
                     worldName, offsetX, offsetY, offsetZ);
-            PointLocation endPos1 = translatePointOrNull(sourceMap.getEndPos1(),
+            PointLocation endPos1 = translatePointOrNull(
+                    mirrorForDeployment(prepared.mirrorAxis, sourceMap.getEndPos1(), templateRegion),
                     worldName, offsetX, offsetY, offsetZ);
-            PointLocation endPos2 = translatePointOrNull(sourceMap.getEndPos2(),
+            PointLocation endPos2 = translatePointOrNull(
+                    mirrorForDeployment(prepared.mirrorAxis, sourceMap.getEndPos2(), templateRegion),
                     worldName, offsetX, offsetY, offsetZ);
             existing = new Deployment(piece.getDeploymentId(), piece.getRegion(),
                     piece.getStart(), piece.getEnd(), List.of(),
-                    startPos1, startPos2, endPos1, endPos2);
+                    startPos1, startPos2, endPos1, endPos2, prepared.mirrorAxis);
             sourceMap.addDeployment(existing);
         }
         mapManager.rebuildWorldIndex();
@@ -560,6 +621,12 @@ public final class PkwsGenerationService {
             dynamicService.startForDeployment(sourceMap, existing);
         }
         return true;
+    }
+
+    /** Mirrors a template point together with a mirrored piece, so the
+     * start/end detection boxes stay aligned with the flipped blocks. */
+    private PointLocation mirrorForDeployment(MirrorAxis axis, PointLocation point, Region template) {
+        return axis == MirrorAxis.NONE ? point : mirrorPoint(point, template, axis);
     }
 
     /** Persist generated deployments and retry dynamic startup after saveMap
@@ -889,22 +956,27 @@ public final class PkwsGenerationService {
     private static final class PreparedPiece {
         private final PkwsTrack.Piece record;
         private final File schematic;
+        private final MirrorAxis mirrorAxis;
+        private final PointLocation chainEnd;
 
-        private PreparedPiece(PkwsTrack.Piece record, File schematic) {
+        private PreparedPiece(PkwsTrack.Piece record, File schematic, MirrorAxis mirrorAxis,
+                              PointLocation chainEnd) {
             this.record = record;
             this.schematic = schematic;
+            this.mirrorAxis = mirrorAxis;
+            this.chainEnd = chainEnd;
         }
 
         private int nextX(PkwsOrientation orientation) {
-            return record.getEnd().getBlockX() + (orientation == PkwsOrientation.EW ? -GAP_BLOCKS : 0);
+            return chainEnd.getBlockX() + (orientation == PkwsOrientation.EW ? -GAP_BLOCKS : 0);
         }
 
         private int nextY() {
-            return record.getEnd().getBlockY();
+            return chainEnd.getBlockY();
         }
 
         private int nextZ(PkwsOrientation orientation) {
-            return record.getEnd().getBlockZ() + (orientation == PkwsOrientation.NS ? GAP_BLOCKS : 0);
+            return chainEnd.getBlockZ() + (orientation == PkwsOrientation.NS ? GAP_BLOCKS : 0);
         }
     }
 
