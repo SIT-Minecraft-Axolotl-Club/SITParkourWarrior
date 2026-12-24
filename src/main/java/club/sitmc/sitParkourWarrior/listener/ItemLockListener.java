@@ -1,6 +1,5 @@
 package club.sitmc.sitParkourWarrior.listener;
 
-import club.sitmc.sitParkourWarrior.config.PkwWorldManager;
 import club.sitmc.sitParkourWarrior.util.ItemUtil;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -15,15 +14,14 @@ import org.bukkit.inventory.ItemStack;
  */
 public class ItemLockListener implements Listener {
 
-    private final PkwWorldManager pkwWorldManager;
-
-    public ItemLockListener(PkwWorldManager pkwWorldManager) {
-        this.pkwWorldManager = pkwWorldManager;
+    public ItemLockListener() {
     }
 
     @EventHandler
     public void onDrop(PlayerDropItemEvent event) {
-        if (!isProtectedWorld(event.getPlayer())) return;
+        // Judge by the item itself instead of the world: PKW items can end up in
+        // a non-PKW/PKWS world (e.g. the PKWS barrier survives leaving that world),
+        // and dropping one there would leave it behind for anyone to pick up.
         if (ItemUtil.isPkwItem(event.getItemDrop().getItemStack())) {
             event.setCancelled(true);
         }
@@ -32,7 +30,6 @@ public class ItemLockListener implements Listener {
     @EventHandler
     public void onClick(InventoryClickEvent event) {
         if (!(event.getWhoClicked() instanceof Player player)) return;
-        if (!isProtectedWorld(player)) return;
 
         ItemStack current = event.getCurrentItem();
         ItemStack cursor = event.getCursor();
@@ -58,15 +55,9 @@ public class ItemLockListener implements Listener {
 
     @EventHandler
     public void onDrag(InventoryDragEvent event) {
-        if (!(event.getWhoClicked() instanceof Player player)) return;
-        if (!isProtectedWorld(player)) return;
+        if (!(event.getWhoClicked() instanceof Player)) return;
         if (ItemUtil.isPkwItem(event.getOldCursor())) {
             event.setCancelled(true);
         }
-    }
-
-    private boolean isProtectedWorld(Player player) {
-        return pkwWorldManager.isPkwWorld(player.getWorld())
-                || pkwWorldManager.isPkwsWorld(player.getWorld());
     }
 }

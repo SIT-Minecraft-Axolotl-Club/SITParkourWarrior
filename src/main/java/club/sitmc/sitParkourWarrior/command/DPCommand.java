@@ -221,11 +221,12 @@ DPCommand implements CommandExecutor, TabCompleter {
         Msg.send(sender, "/sitpkw setend [pos1|pos2]    设置终点（或终点区域的角点）");
         Msg.send(sender, "/sitpkw title <文本>  设置标题");
         Msg.send(sender, "/sitpkw subtitle [文本]  设置关卡副标题（省略参数清空）");
-        Msg.send(sender, "/sitpkw difficulty <easy|normal|hard|extreme> 设置难度");
+        Msg.send(sender, "/sitpkw difficulty <easy|normal|hard|expert|extreme> 设置难度");
         Msg.send(sender, "/sitpkw level orientation <关卡id> <NS|EW|reset> 设置 PKWS 朝向");
         Msg.send(sender, "/sitpkw level difficulty <关卡id> <1-16|reset> 设置 PKWS 难度");
         Msg.send(sender, "/sitpkw level weight <关卡id> <数值> 设置 PKWS 权重");
         Msg.send(sender, "/sitpkw level info <关卡id> 查看 PKWS 三个参数");
+        Msg.send(sender, "/sitpkw level mirror <关卡id> <on|off> 设置 PKWS 镜像开关");
         Msg.send(sender, "/sitpkw config 打开 PKWS 配置总览");
         Msg.send(sender, "/sitpkw dynamic addstate <文件名> [间隔]  添加动态状态");
         Msg.send(sender, "/sitpkw dynamic delstate <序号|文件名>     删除动态状态");
@@ -278,18 +279,19 @@ DPCommand implements CommandExecutor, TabCompleter {
     /** PKWS metadata commands; deliberately independent of editSessionManager. */
     private boolean handleLevel(CommandSender sender, String[] args) {
         if (args.length < 2) {
-            Msg.send(sender, "用法: /sitpkw level <orientation|difficulty|weight|info> <关卡id> <值>");
+            Msg.send(sender, "用法: /sitpkw level <orientation|difficulty|weight|info|mirror> <关卡id> <值>");
             return true;
         }
 
         String action = args[1].toLowerCase(Locale.ROOT);
         if (!action.equals("orientation") && !action.equals("difficulty")
-                && !action.equals("weight") && !action.equals("info")) {
-            Msg.send(sender, "无效操作。可选值: orientation、difficulty、weight、info。");
+                && !action.equals("weight") && !action.equals("info")
+                && !action.equals("mirror")) {
+            Msg.send(sender, "无效操作。可选值: orientation、difficulty、weight、info、mirror。");
             return true;
         }
         if (args.length < 3) {
-            Msg.send(sender, "请提供关卡 id。可用操作: orientation、difficulty、weight、info。");
+            Msg.send(sender, "请提供关卡 id。可用操作: orientation、difficulty、weight、info、mirror。");
             return true;
         }
 
@@ -311,6 +313,8 @@ DPCommand implements CommandExecutor, TabCompleter {
                 Msg.send(sender, "用法: /sitpkw level orientation <关卡id> <NS|EW|reset>。可选值: NS、EW、reset。");
             } else if (action.equals("difficulty")) {
                 Msg.send(sender, "用法: /sitpkw level difficulty <关卡id> <1-16|reset>。可选值: 1-16、reset。");
+            } else if (action.equals("mirror")) {
+                Msg.send(sender, "用法: /sitpkw level mirror <关卡id> <on|off>。可选值: on、off。");
             } else {
                 Msg.send(sender, "用法: /sitpkw level weight <关卡id> <数值>。数值必须是大于等于 0 的整数。");
             }
@@ -376,6 +380,23 @@ DPCommand implements CommandExecutor, TabCompleter {
                 if (mapManager.saveMap(map)) {
                     Msg.send(sender, "已设置关卡 " + map.getId() + " 的 PKWS 权重为 "
                             + map.getPkwsWeight() + "。");
+                }
+                return true;
+            }
+            case "mirror": {
+                boolean allowed;
+                if (value.equalsIgnoreCase("on")) {
+                    allowed = true;
+                } else if (value.equalsIgnoreCase("off")) {
+                    allowed = false;
+                } else {
+                    Msg.send(sender, "非法镜像开关。可选值: on、off。");
+                    return true;
+                }
+                map.setPkwsMirrorAllowed(allowed);
+                if (mapManager.saveMap(map)) {
+                    Msg.send(sender, "已设置关卡 " + map.getId() + " 的 PKWS 镜像开关为 "
+                            + (map.isPkwsMirrorAllowed() ? "允许" : "禁止") + "。");
                 }
                 return true;
             }
@@ -1589,7 +1610,7 @@ DPCommand implements CommandExecutor, TabCompleter {
             return true;
         }
         if (args.length < 2) {
-            Msg.send(sender, "用法: /sitpkw difficulty <easy|normal|hard|extreme>");
+            Msg.send(sender, "用法: /sitpkw difficulty <easy|normal|hard|expert|extreme>");
             return true;
         }
         Difficulty difficulty = Difficulty.fromString(args[1]);
@@ -2640,7 +2661,7 @@ DPCommand implements CommandExecutor, TabCompleter {
             return filter(args[0], allCmds);
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("level")) {
-            return filter(args[1], Arrays.asList("orientation", "difficulty", "weight", "info"));
+            return filter(args[1], Arrays.asList("orientation", "difficulty", "weight", "info", "mirror"));
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("pkws")) {
             return filter(args[1], Arrays.asList("settype", "info", "list", "gate",
@@ -2866,7 +2887,8 @@ DPCommand implements CommandExecutor, TabCompleter {
                 && (args[1].equalsIgnoreCase("orientation")
                 || args[1].equalsIgnoreCase("difficulty")
                 || args[1].equalsIgnoreCase("weight")
-                || args[1].equalsIgnoreCase("info"))) {
+                || args[1].equalsIgnoreCase("info")
+                || args[1].equalsIgnoreCase("mirror"))) {
             return filter(args[2], getMapIdSuggestions());
         }
         if (args.length == 4 && args[0].equalsIgnoreCase("level")
@@ -2880,6 +2902,10 @@ DPCommand implements CommandExecutor, TabCompleter {
             values.add("reset");
             return filter(args[3], values);
         }
+        if (args.length == 4 && args[0].equalsIgnoreCase("level")
+                && args[1].equalsIgnoreCase("mirror")) {
+            return filter(args[3], Arrays.asList("on", "off"));
+        }
         if (args.length == 3 && args[0].equalsIgnoreCase("create")) {
             return filter(args[2], Arrays.asList("level", "fork", "globalstart", "globalend", "branchend", "pkws_relay", "pkws_start", "pkws_end"));
         }
@@ -2887,7 +2913,7 @@ DPCommand implements CommandExecutor, TabCompleter {
             return filter(args[1], Arrays.asList("easy", "normal", "hard"));
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("difficulty")) {
-            return filter(args[1], Arrays.asList("easy", "normal", "hard", "extreme"));
+            return filter(args[1], Arrays.asList("easy", "normal", "hard", "expert", "extreme"));
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("dynamic")) {
             return filter(args[1], Arrays.asList("addstate", "delstate", "interval", "list"));

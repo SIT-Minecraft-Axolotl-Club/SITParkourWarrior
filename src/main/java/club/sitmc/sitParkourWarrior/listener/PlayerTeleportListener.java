@@ -55,19 +55,6 @@ public class PlayerTeleportListener implements Listener {
         boolean crossWorldPkws = pkwsRaceManager != null
                 && pkwWorldManager.isPkwsWorld(fromWorld)
                 && (toWorld == null || !fromWorld.equals(toWorld));
-        boolean pkwsLeaveHandled = false;
-        if (crossWorldPkws && pkwsRaceManager.isRunning(fromWorld.getName())
-                && pkwsRaceManager.isParticipant(player.getUniqueId())) {
-            // Cross-world movement during an active PKWS race is an explicit
-            // leave, even if another listener marked this teleport internal.
-            pkwsRaceManager.abandon(player);
-            if (!pkwsRaceManager.isRunning(fromWorld.getName())) {
-                // finishRace may return the player before this event's
-                // requested destination is applied; restore them after it.
-                pkwsRaceManager.scheduleReturnToWorldSpawn(player, fromWorld.getName());
-            }
-            pkwsLeaveHandled = true;
-        }
 
         // PlayerTeleportEvent fires before Bukkit changes the player's world.
         // Queue a destination-side PKWS entry check as a fallback for command
@@ -81,19 +68,19 @@ public class PlayerTeleportListener implements Listener {
         // after the PKWS cross-world leave check above.
         if (sessionManager.isInternalTeleport(player.getUniqueId())) return;
 
-        if (crossWorldPkws && !pkwsLeaveHandled) {
-            if (pkwsRaceManager.isRunning(fromWorld.getName())) {
-                // A non-participant spectator still needs the normal PKWS
-                // cleanup; the race manager handles this in its world-leave
-                // callback without admitting the player to the race.
-                pkwsRaceManager.onPlayerLeaveWorld(player, fromWorld.getName(), from.clone());
-            } else {
-                // PlayerChangedWorldEvent no longer has the departure
-                // coordinates; capture the exact pre-teleport location here.
-                // The world-change listener remains a defensive fallback for
-                // non-teleport paths.
-                pkwsRaceManager.onPlayerLeaveWorld(player, fromWorld.getName(), from.clone());
-            }
+        // External teleport (command, plugin, menu, manual OP teleport): the landing
+        // spot is not a walk, so it must never count as leaving a level region or as
+        // reaching an end zone. The move listener consumes this marker once.
+        sessionManager.markExternalTeleportArrival(player.getUniqueId());
+
+        if (crossWorldPkws) {
+            // A cross-world teleport never ends a PKWS race. The race manager
+            // keeps the participant (online=false with a recoverable snapshot)
+            // so a return to the world continues the same run; PlayerChangedWorldEvent
+            // no longer carries the departure coordinates, so capture them here
+            // exactly once. The world-change listener stays a defensive fallback
+            // for non-teleport paths.
+            pkwsRaceManager.onPlayerLeaveWorld(player, fromWorld.getName(), from.clone());
         }
 
         // Only care about teleports originating from a PKW world

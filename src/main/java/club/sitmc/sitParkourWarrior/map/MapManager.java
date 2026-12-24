@@ -107,6 +107,7 @@ public class MapManager {
                     ? map.getPkwsOrientation().toConfigString() : null);
             config.set("pkws.difficulty", map.getPkwsDifficulty());
             config.set("pkws.weight", map.getPkwsWeight());
+            config.set("pkws.mirror", map.isPkwsMirrorAllowed());
         }
         config.set("deployed", map.isDeployed());
         config.set("effects.particles", map.isParticlesEnabled());
@@ -193,6 +194,9 @@ public class MapManager {
                 saveLocation(deploymentSection, "start_pos2", deployment.getStartPos2());
                 saveLocation(deploymentSection, "end_pos1", deployment.getEndPos1());
                 saveLocation(deploymentSection, "end_pos2", deployment.getEndPos2());
+                if (deployment.getMirror() != MirrorAxis.NONE) {
+                    deploymentSection.set("mirror", deployment.getMirror().toConfigString());
+                }
                 List<PointLocation> forkPoints = deployment.getForkBranchPoints();
                 if (!forkPoints.isEmpty()) {
                     ConfigurationSection forkSection = deploymentSection.createSection("fork_branch_points");
@@ -345,9 +349,10 @@ public class MapManager {
                         PointLocation depStartPos2 = loadLocation(deploymentSection, "start_pos2");
                         PointLocation depEndPos1   = loadLocation(deploymentSection, "end_pos1");
                         PointLocation depEndPos2   = loadLocation(deploymentSection, "end_pos2");
+                        MirrorAxis depMirror = MirrorAxis.fromString(deploymentSection.getString("mirror"));
                         if (depRegion != null) {
                             map.addDeployment(new Deployment(deploymentId, depRegion, depStart, depEnd, depForkPoints,
-                                    depStartPos1, depStartPos2, depEndPos1, depEndPos2));
+                                    depStartPos1, depStartPos2, depEndPos1, depEndPos2, depMirror));
                         }
                     }
                 }
@@ -394,11 +399,11 @@ public class MapManager {
             weightRaw = config.get("weight");
         }
 
-        if (!hasOrientation && !hasDifficulty && !hasWeight) {
+        if (!hasOrientation && !hasDifficulty && !hasWeight && !config.contains("pkws.mirror")) {
             plugin.getLogger().warning("[PKWS] 关卡 " + map.getId()
                     + " 缺少 orientation/difficulty/weight，按默认值处理（未设置/未设置/0）："
                     + file.getAbsolutePath());
-            map.loadPkwsMetadata(null, null, 0, false);
+            map.loadPkwsMetadata(null, null, 0, false, false);
             return;
         }
 
@@ -440,7 +445,8 @@ public class MapManager {
             warnMissingPkwsField(map, file, "weight", "0");
         }
 
-        map.loadPkwsMetadata(orientation, difficulty, weight, true);
+        map.loadPkwsMetadata(orientation, difficulty, weight,
+                config.getBoolean("pkws.mirror", false), true);
     }
 
     private void warnMissingPkwsField(ParkourMap map, File file, String field, String fallback) {

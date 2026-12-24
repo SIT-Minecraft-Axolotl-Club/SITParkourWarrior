@@ -241,6 +241,27 @@ public class DynamicService {
 
         try (FileInputStream fis = new FileInputStream(schemFile); ClipboardReader reader = format.getReader(fis)) {
             Clipboard clipboard = reader.read();
+            Location pasteTarget = new Location(bukkitWorld, region.getMinX(), region.getMinY(),
+                    region.getMinZ());
+            // Mirror生成的关卡保持左右镜像：状态轮转必须使用同一镜像轴，并用与
+            // 起点/终点判定框相同的关卡区域镜像平面，否则一次轮转就会把布局
+            // 翻回原样或整体沿镜像轴偏移。
+            if (deployment.getMirror() != MirrorAxis.NONE) {
+                int mirrorPlane = deployment.getMirror() == MirrorAxis.X
+                        ? region.getMinX() + region.getMaxX()
+                        : region.getMinZ() + region.getMaxZ();
+                Clipboard mirrored = SchematicService.mirror(clipboard, deployment.getMirror(),
+                        mirrorPlane, BlockVector3.at(pasteTarget.getBlockX(),
+                                pasteTarget.getBlockY(), pasteTarget.getBlockZ()));
+                if (mirrored == null) {
+                    // 镜像失败时宁可不轮换，也不能把未镜像的裁剪板贴回镜像件，
+                    // 否则结构与仍按镜像生成的判定框就对不上了。
+                    plugin.getLogger().warning("Mirror failed for " + fileName + " on map "
+                            + map.getId() + ", skipping this rotation.");
+                    return;
+                }
+                clipboard = mirrored;
+            }
             World weWorld = com.sk89q.worldedit.bukkit.BukkitAdapter.adapt(bukkitWorld);
             try (EditSession editSession = WorldEdit.getInstance().newEditSessionBuilder()
                     .world(weWorld)
@@ -248,7 +269,7 @@ public class DynamicService {
                 editSession.setTrackingHistory(false);
                 tryDisableSideEffects(editSession);
 
-                Location origin = new Location(bukkitWorld, region.getMinX(), region.getMinY(), region.getMinZ());
+                Location origin = pasteTarget;
                 List<BlockChange> changes = collectChanges(clipboard, bukkitWorld, origin);
                 ClipboardHolder holder = new ClipboardHolder(clipboard);
                 Operation operation = holder.createPaste(editSession)
@@ -268,9 +289,12 @@ public class DynamicService {
 
     private List<BlockChange> collectChanges(Clipboard clipboard, org.bukkit.World world, Location origin) {
         List<BlockChange> changes = new ArrayList<>();
-        BlockVector3 min = clipboard.getRegion().getMinimumPoint();
+        // The paste aligns the clipboard origin onto the paste target, so block
+        // world positions have to be derived from the origin as well — not from
+        // the region minimum, which differs from the origin on mirrored copies.
+        BlockVector3 reference = clipboard.getOrigin();
         for (BlockVector3 vec : clipboard.getRegion()) {
-            BlockVector3 offset = vec.subtract(min);
+            BlockVector3 offset = vec.subtract(reference);
             Location loc = origin.clone().add(offset.x(), offset.y(), offset.z());
             BlockData oldData = world.getBlockAt(loc).getBlockData();
             BlockData newData = com.sk89q.worldedit.bukkit.BukkitAdapter.adapt(clipboard.getFullBlock(vec));

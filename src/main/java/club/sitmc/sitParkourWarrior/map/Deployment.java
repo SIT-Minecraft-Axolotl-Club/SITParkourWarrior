@@ -16,6 +16,8 @@ public class Deployment {
     private final PointLocation startPos2;
     private final PointLocation endPos1;
     private final PointLocation endPos2;
+    /** Mirror applied to this deployment when it was generated; NONE otherwise. */
+    private final MirrorAxis mirror;
 
     public Deployment(String id, Region region, Location start, Location end) {
         this(id, region, PointLocation.fromLocation(start), PointLocation.fromLocation(end),
@@ -35,6 +37,14 @@ public class Deployment {
                       List<PointLocation> forkBranchPoints,
                       PointLocation startPos1, PointLocation startPos2,
                       PointLocation endPos1, PointLocation endPos2) {
+        this(id, region, start, end, forkBranchPoints, startPos1, startPos2, endPos1, endPos2,
+                MirrorAxis.NONE);
+    }
+
+    public Deployment(String id, Region region, PointLocation start, PointLocation end,
+                      List<PointLocation> forkBranchPoints,
+                      PointLocation startPos1, PointLocation startPos2,
+                      PointLocation endPos1, PointLocation endPos2, MirrorAxis mirror) {
         this.id = id;
         this.region = region;
         this.start = start;
@@ -44,6 +54,7 @@ public class Deployment {
         this.startPos2 = startPos2;
         this.endPos1 = endPos1;
         this.endPos2 = endPos2;
+        this.mirror = mirror == null ? MirrorAxis.NONE : mirror;
     }
 
     public String getId() { return id; }
@@ -57,6 +68,7 @@ public class Deployment {
     public PointLocation getStartPos2() { return startPos2; }
     public PointLocation getEndPos1()   { return endPos1; }
     public PointLocation getEndPos2()   { return endPos2; }
+    public MirrorAxis getMirror()       { return mirror; }
 
     public boolean hasCustomStartZone() {
         return startPos1 != null && startPos2 != null && startPos1.hasWorld() && startPos2.hasWorld();

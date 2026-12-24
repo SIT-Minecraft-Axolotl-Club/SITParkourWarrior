@@ -48,6 +48,10 @@ public class SessionManager {
      * Used by PlayerTeleportListener to distinguish internal course mechanics from
      * external teleports that should trigger a leave-save. */
     private final Set<UUID> internalTeleports = new HashSet<>();
+    /** Tracks players whose last teleport came from an external source (command, plugin,
+     * menu). The move listener consumes this marker so that the landing spot is not treated
+     * as a course transition (leaving a level region, starting/ending a run, ...). */
+    private final Set<UUID> externalTeleportArrivals = new HashSet<>();
 
     public SessionManager(SITParkourWarrior plugin, MapManager mapManager, DynamicService dynamicService,
                           RecordsManager recordsManager, PkwWorldManager pkwWorldManager,
@@ -514,7 +518,7 @@ public class SessionManager {
                 sessMapId = session.getMapId();
                 sessDepId = session.getDeploymentId();
                 sessElapsed = session.getElapsedMs(System.currentTimeMillis());
-                sessStarted = session.isStarted();
+                sessStarted = session.isStarted() || session.isResumeTimerAfterTeleport();
                 sessCompleted = session.isCompleted();
                 sessInsideRegion = session.isInsideRegion();
                 sessState = session.getState().name();
@@ -747,6 +751,18 @@ public class SessionManager {
      * after the teleport completes. */
     public void endInternalTeleport(UUID playerId) {
         internalTeleports.remove(playerId);
+    }
+
+    /** Remember that the player's next position comes from an external teleport. */
+    public void markExternalTeleportArrival(UUID playerId) {
+        if (playerId != null) {
+            externalTeleportArrivals.add(playerId);
+        }
+    }
+
+    /** Consumes the external-teleport marker; true when the next move is a teleport landing. */
+    public boolean consumeExternalTeleportArrival(UUID playerId) {
+        return playerId != null && externalTeleportArrivals.remove(playerId);
     }
 
     public void cleanupPlayerEquipment(Player player) {

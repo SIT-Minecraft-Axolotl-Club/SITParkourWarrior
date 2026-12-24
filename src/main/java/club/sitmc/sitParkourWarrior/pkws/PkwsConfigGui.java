@@ -176,6 +176,9 @@ public final class PkwsConfigGui {
         } else if (click == ClickType.MIDDLE) {
             map.setPkwsOrientation(nextOrientation(map.getPkwsOrientation()));
             changed = true;
+        } else if (click == ClickType.SWAP_OFFHAND) {
+            map.setPkwsMirrorAllowed(!map.isPkwsMirrorAllowed());
+            changed = true;
         }
 
         if (changed) {
@@ -288,9 +291,11 @@ public final class PkwsConfigGui {
                 Msg.color("&7难度: &f" + formatDifficulty(map.getPkwsDifficulty())),
                 Msg.color("&7朝向: &f" + formatOrientation(map.getPkwsOrientation())),
                 Msg.color("&7权重: &f" + map.getPkwsWeight()),
+                Msg.color("&7镜像: &f" + formatMirror(map.isPkwsMirrorAllowed())),
                 Msg.color("&8左键: 权重 +1 | 右键: 权重 -1"),
                 Msg.color("&8Shift 左/右键: 难度 +1/-1"),
                 Msg.color("&8中键: 未设置 → NS → EW → NS"),
+                Msg.color("&8F 键: 切换镜像（允许/禁止，与副手交换）"),
                 Msg.color("&7所有改动立即保存；保存并重排后移动分类")
         ));
         item.setItemMeta(meta);
@@ -365,6 +370,10 @@ public final class PkwsConfigGui {
     private static String formatOrientation(PkwsOrientation orientation) {
         if (orientation == null) return "未设置";
         return orientation == PkwsOrientation.NS ? "NS（南北）" : "EW（东西）";
+    }
+
+    private static String formatMirror(boolean allowed) {
+        return allowed ? "允许" : "禁止";
     }
 
     private static List<Integer> createFlatSlots() {

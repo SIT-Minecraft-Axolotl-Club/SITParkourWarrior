@@ -51,6 +51,9 @@ import java.util.UUID;
 public final class PkwsRaceManager {
     private static final int RELAY_COUNT = 7;
     private static final int INITIAL_LIVES = 3;
+    /** Window in which a second right-click on the PKWS quit barrier confirms
+     * abandoning the running race. */
+    private static final long ABANDON_CONFIRM_WINDOW_MILLIS = 5_000L;
     /** Stage-time instants (seconds still remaining) that warn a contestant
      * who has not reached the current relay node yet about the life penalty. */
     private static final Set<Integer> LIFE_WARNING_SECONDS = Set.of(15, 5);
@@ -79,10 +82,15 @@ public final class PkwsRaceManager {
      * restored across a server restart. */
     private final Map<String, Set<UUID>> postRaceReturnPlayers = new HashMap<>();
     /** Players currently observing a running race from inside the world. They
-     * fly in adventure mode, stay permanently invisible and are hidden from
-     * every other player. This is in-memory only and is retracted when the
-     * race ends or the observer leaves the world. */
+     * fly in adventure mode and stay permanently invisible for every other
+     * player, but the race never removes them from the player list. This is
+     * in-memory only and is retracted when the race ends or the observer
+     * leaves the world. */
     private final Map<UUID, String> watcherWorlds = new HashMap<>();
+    /** Pending "abandon race" confirmations: player id → timestamp of the first
+     * right-click on the quit barrier. In-memory only; dropped when the race
+     * ends, the player stops being a contestant or he leaves the PKWS world. */
+    private final Map<UUID, Long> pendingAbandonConfirms = new HashMap<>();
 
     public PkwsRaceManager(JavaPlugin plugin, PkwWorldManager worldManager,
                            MapManager mapManager, PkwsTrackStore trackStore,
@@ -155,6 +163,19 @@ public final class PkwsRaceManager {
 
     /** Handles the only movement path used by a marked PKWS world. */
     public void handleMove(Player player, Location from, Location to) {
+        handleMove(player, from, to, false);
+    }
+
+    /**
+     * Handles PKWS movement, including teleport landings. A teleport landing is
+     * not a walk: it never returns the player to a piece start, never counts as
+     * reaching a relay gate and never settles the race at the global end.
+     *
+     * @param teleportArrival true when this is the first move after an external
+     *                        teleport (command, plugin, menu or manual TP)
+     */
+    public void handleMove(Player player, Location from, Location to,
+                           boolean teleportArrival) {
         if (player == null || to == null || to.getWorld() == null
                 || !worldManager.isPkwsWorld(to.getWorld())) {
             return;
@@ -225,16 +246,19 @@ public final class PkwsRaceManager {
             return;
         }
         participant.lastLocation = to.clone();
+        // A teleport landing is not an arrival: remember the relay/end zones the
+        // player was dropped into until he actually walks out of them.
+        updateTeleportLandingGuards(race, participant, to, teleportArrival);
 
         PkwsTrack.Piece currentPiece = currentPiece(race, participant);
-        if (currentPiece != null && currentPiece.getRegion() != null
+        if (!teleportArrival && currentPiece != null && currentPiece.getRegion() != null
                 && to.getBlockY() < currentPiece.getRegion().getMinY()) {
             suppressLevelStartTriggerAfterFall(participant, currentPiece);
             teleportToCurrentStart(player, participant, currentPiece);
             participant.lastLocation = player.getLocation().clone();
             return;
         }
-        if (to.getBlock().getType() == Material.LAVA) {
+        if (!teleportArrival && to.getBlock().getType() == Material.LAVA) {
             if (currentPiece != null) {
                 suppressLevelStartTriggerAfterFall(participant, currentPiece);
                 teleportToCurrentStart(player, participant, currentPiece);
@@ -258,10 +282,61 @@ public final class PkwsRaceManager {
 
         PkwsTrack.Piece end = race.track.getPieces()
                 .get(race.track.getPieces().size() - 1);
-        if (!isInPieceEndZone(end, from) && isInPieceEndZone(end, to)) {
+        if (!participant.teleportEndZoneGuards.contains(race.track.getPieces().size() - 1)
+                && !isInPieceEndZone(end, from) && isInPieceEndZone(end, to)) {
             finishRace(race, player.getUniqueId(),
                     "第一名：" + player.getName() + " 到达全局终点，本局结束。", null);
         }
+    }
+
+    /**
+     * Keeps a teleport landing from being mistaken for an arrival. When the
+     * player is dropped into a relay start zone or into the global end zone,
+     * that track piece stays suppressed until he walks out of the zone again.
+     */
+    private void updateTeleportLandingGuards(Race race, Participant participant,
+                                             Location location, boolean teleportArrival) {
+        if (race == null || race.track == null || participant == null) {
+            return;
+        }
+        refreshTeleportLandingGuards(race, participant, location);
+        if (!teleportArrival) {
+            return;
+        }
+        for (RelayProgress relay : race.relays) {
+            if (isInPieceStartZone(relay.piece, location)) {
+                participant.teleportRelayZoneGuards.add(relay.pieceIndex);
+            }
+        }
+        if (!race.track.getPieces().isEmpty()) {
+            int endIndex = race.track.getPieces().size() - 1;
+            if (isInPieceEndZone(race.track.getPieces().get(endIndex), location)) {
+                participant.teleportEndZoneGuards.add(endIndex);
+            }
+        }
+    }
+
+    /** Drops every landing guard whose zone the player is no longer inside. */
+    private void refreshTeleportLandingGuards(Race race, Participant participant,
+                                              Location location) {
+        if (participant.teleportRelayZoneGuards.isEmpty()
+                && participant.teleportEndZoneGuards.isEmpty()) {
+            return;
+        }
+        if (race == null || race.track == null || location == null) {
+            return;
+        }
+        participant.teleportRelayZoneGuards.removeIf(pieceIndex ->
+                !isInPieceStartZone(trackPiece(race.track, pieceIndex), location));
+        participant.teleportEndZoneGuards.removeIf(pieceIndex ->
+                !isInPieceEndZone(trackPiece(race.track, pieceIndex), location));
+    }
+
+    private PkwsTrack.Piece trackPiece(PkwsTrack track, int pieceIndex) {
+        if (track == null || pieceIndex < 0 || pieceIndex >= track.getPieces().size()) {
+            return null;
+        }
+        return track.getPieces().get(pieceIndex);
     }
 
     /** Applies entry behavior after a world change, join or marker addition. */
@@ -286,7 +361,7 @@ public final class PkwsRaceManager {
             removePostRaceReturnMarker(race.worldName, player.getUniqueId());
             makeWatcher(player);
         } else {
-            // An idle world never keeps observer flight or hiding.
+            // An idle world never keeps observer flight or invisibility.
             clearWatcherState(player);
             Set<UUID> pendingReturns = postRaceReturnPlayers.get(race.worldName);
             boolean returnedAfterFinishedRace = pendingReturns != null
@@ -403,8 +478,10 @@ public final class PkwsRaceManager {
         }
         boolean observer = isRaceObserver(player, sourceWorldName);
         boolean countdownActive = countdowns.containsKey(sourceWorldName);
-        // Observer flight, invisibility and hiding never survive leaving the
-        // PKWS world.
+        // A pending abandon confirmation never survives leaving the world.
+        pendingAbandonConfirms.remove(player.getUniqueId());
+        // Observer flight and invisibility never survive leaving the PKWS
+        // world.
         clearWatcherState(player);
         Race race = races.get(sourceWorldName);
         if (race != null && race.state == State.RUNNING) {
@@ -417,26 +494,10 @@ public final class PkwsRaceManager {
         if (race != null && race.state == State.RUNNING) {
             Participant participant = race.participants.get(player.getUniqueId());
             if (participant != null) {
-                boolean stillInSourceWorld = player.getWorld() != null
-                        && sourceWorldName.equals(player.getWorld().getName());
-                if (!stillInSourceWorld) {
-                    // A world-change callback can be the first notification
-                    // for a cross-world transfer. Treat it as a voluntary
-                    // leave rather than saving a reconnect snapshot.
-                    race.participants.remove(player.getUniqueId());
-                    if (disconnectStore != null) {
-                        disconnectStore.remove(sourceWorldName, player.getUniqueId());
-                    }
-                    participantWorlds.remove(player.getUniqueId());
-                    cleanupPkwsEffects(player);
-                    removePkwsItems(player);
-                    Msg.send(player, "已退出 PKWS 比赛。");
-                    afterParticipantRemoved(race, player.getUniqueId());
-                    if (race.state == State.IDLE) {
-                        scheduleReturnToWorldSpawn(player, sourceWorldName);
-                    }
-                    return;
-                }
+                // Any way of leaving the world (quit, command, plugin or menu
+                // teleport) is never a voluntary abandonment: the participant
+                // keeps his place, lives and level/gate progress as a
+                // recoverable offline snapshot and continues on return.
                 if (participant.online) {
                     participant.online = false;
                     Location savedLocation = departureLocation;
@@ -655,8 +716,20 @@ public final class PkwsRaceManager {
         cleanupPkwsEffects(player);
         if (location != null && location.getWorld() != null
                 && race.worldName.equals(location.getWorld().getName())) {
-            player.setFallDistance(0f);
-            player.teleport(location);
+            // The restore teleport is part of the race itself, so it must not be
+            // treated as an external teleport landing by the movement checks.
+            boolean markInternal = sessionManager != null;
+            if (markInternal) {
+                sessionManager.beginInternalTeleport(player.getUniqueId());
+            }
+            try {
+                player.setFallDistance(0f);
+                player.teleport(location);
+            } finally {
+                if (markInternal) {
+                    sessionManager.endInternalTeleport(player.getUniqueId());
+                }
+            }
         }
         // Rebuild PKWS-owned hotbar items after the reconnect inventory has
         // been cleaned.  Quit/logout cleanup removes these items, and an
@@ -801,12 +874,13 @@ public final class PkwsRaceManager {
     /**
      * Keeps a player who must not take part in the running race inside the
      * world as an observer instead of forcing him into spectator mode.
-     * Observers fly in adventure mode, stay permanently invisible and are
-     * hidden from every other player (including other observers).
+     * Observers fly in adventure mode and stay permanently invisible for every
+     * other player (including other observers) through a normal invisibility
+     * effect — they are never removed from the player list.
      *
      * <p>A player who selected spectator mode on his own keeps that game mode;
-     * the plugin only cleans his race items, hides him and never rewrites his
-     * game mode.</p>
+     * the plugin only cleans his race items and makes him invisible, and never
+     * rewrites his game mode.</p>
      */
     private void makeWatcher(Player player) {
         if (player == null || !player.isOnline() || player.getWorld() == null) {
@@ -838,12 +912,11 @@ public final class PkwsRaceManager {
                         PotionEffect.INFINITE_DURATION, 0, false, false, false));
             }
         }
-        hideWatcher(player, newlyBecameWatcher);
     }
 
     /**
-     * Retracts observer flight, invisibility and hiding for one player. Safe to
-     * call for players that never observed, and for offline players.
+     * Retracts observer flight and invisibility for one player. Safe to call
+     * for players that never observed, and for offline players.
      */
     private void clearWatcherState(Player player) {
         if (player == null) {
@@ -862,24 +935,12 @@ public final class PkwsRaceManager {
         showWatcher(player);
     }
 
-    /** Hides one observer from every other online player. */
-    private void hideWatcher(Player watcher, boolean force) {
-        if (plugin == null || !plugin.isEnabled()) {
-            return;
-        }
-        for (Player viewer : Bukkit.getOnlinePlayers()) {
-            if (viewer.getUniqueId().equals(watcher.getUniqueId())) {
-                continue;
-            }
-            // The force pass covers the transition itself; later passes only
-            // repair viewers that hid, joined or came back into range.
-            if (force || viewer.canSee(watcher)) {
-                viewer.hidePlayer(plugin, watcher);
-            }
-        }
-    }
-
-    /** Makes one observer visible again for every other online player. */
+    /**
+     * Makes one observer visible again for every other online player. The race
+     * itself only uses an invisibility effect, so this normally has nothing to
+     * undo; it stays as the retraction path for a hiding state left behind by
+     * an older build.
+     */
     private void showWatcher(Player watcher) {
         if (plugin == null || !plugin.isEnabled()) {
             return;
@@ -931,12 +992,31 @@ public final class PkwsRaceManager {
         afterParticipantRemoved(race, null);
     }
 
+    /** Implements the PKWS quit item: the barrier needs a second right-click
+     * within {@link #ABANDON_CONFIRM_WINDOW_MILLIS}, the first click only asks
+     * for that confirmation. Other programmatic abandon paths (the quit
+     * command, a leaving cross-world teleport) keep abandoning immediately. */
+    public void requestAbandonByItem(Player player) {
+        if (player == null || player.getWorld() == null
+                || !worldManager.isPkwsWorld(player.getWorld())) {
+            return;
+        }
+        Race race = races.get(player.getWorld().getName());
+        boolean contestant = race != null && race.state == State.RUNNING
+                && race.participants.containsKey(player.getUniqueId());
+        if (contestant && !confirmAbandon(player)) {
+            return;
+        }
+        abandon(player);
+    }
+
     /** Implements the PKWS quit item. */
     public void abandon(Player player) {
         if (player == null || player.getWorld() == null
                 || !worldManager.isPkwsWorld(player.getWorld())) {
             return;
         }
+        pendingAbandonConfirms.remove(player.getUniqueId());
         String worldName = player.getWorld().getName();
         Race race = races.get(worldName);
         if (race != null && race.state == State.RUNNING
@@ -960,6 +1040,22 @@ public final class PkwsRaceManager {
         clearWatcherState(player);
         player.setGameMode(GameMode.ADVENTURE);
         teleportToSpawn(player);
+    }
+
+    /**
+     * Records one right-click on the abandon barrier for a contestant.
+     *
+     * @return true when this click confirms a prompt shown within the window;
+     *         false when it only (re)starts the confirmation
+     */
+    private boolean confirmAbandon(Player player) {
+        long now = System.currentTimeMillis();
+        Long previous = pendingAbandonConfirms.put(player.getUniqueId(), now);
+        if (previous != null && now - previous <= ABANDON_CONFIRM_WINDOW_MILLIS) {
+            return true;
+        }
+        Msg.send(player, "再次右键确认放弃本场比赛（5 秒内有效）");
+        return false;
     }
 
     /** The last-survivor settlement item calls this method. */
@@ -1212,8 +1308,8 @@ public final class PkwsRaceManager {
         if (disconnectStore != null) {
             disconnectStore.clearAll();
         }
-        // Plugin disable must not leave observer flight, invisibility or
-        // hiding behind for players that are still online.
+        // Plugin disable must not leave observer flight or invisibility behind
+        // for players that are still online.
         for (UUID watcherId : new ArrayList<>(watcherWorlds.keySet())) {
             Player watcher = Bukkit.getPlayer(watcherId);
             if (watcher != null) {
@@ -1221,6 +1317,7 @@ public final class PkwsRaceManager {
             }
         }
         watcherWorlds.clear();
+        pendingAbandonConfirms.clear();
         races.clear();
         participantWorlds.clear();
         postRaceReturnPlayers.clear();
@@ -1732,6 +1829,7 @@ public final class PkwsRaceManager {
                                      Participant participant, Location location) {
         RelayProgress relay = relayForStage(race, race.currentStage);
         if (relay == null || relay.arrived.contains(player.getUniqueId())
+                || participant.teleportRelayZoneGuards.contains(relay.pieceIndex)
                 || !hasCompletedRelayApproach(race, participant, relay)
                 || !isInPieceStartZone(relay.piece, location)) {
             return;
@@ -2056,10 +2154,13 @@ public final class PkwsRaceManager {
         }
         race.participants.remove(playerId);
         participantWorlds.remove(playerId);
+        // An eliminated contestant cannot confirm a stale abandon any more.
+        pendingAbandonConfirms.remove(playerId);
         Player player = Bukkit.getPlayer(playerId);
         if (player != null) {
             // An eliminated contestant keeps watching the race from inside the
-            // world: flying, invisible and hidden, but no longer racing.
+            // world: flying and invisible, but still listed for other players
+            // and no longer racing.
             makeWatcher(player);
             player.sendTitle("§4已淘汰", "§7无法继续比赛", 5, 40, 10);
             player.playSound(player.getLocation(), Sound.BLOCK_ANVIL_LAND,
@@ -2223,6 +2324,7 @@ public final class PkwsRaceManager {
             disconnectStore.remove(race.worldName, playerId);
         }
         participantWorlds.remove(playerId);
+        pendingAbandonConfirms.remove(playerId);
         Player player = Bukkit.getPlayer(playerId);
         if (player != null) {
             if (restoreAdventure) {
@@ -2420,6 +2522,7 @@ public final class PkwsRaceManager {
             return;
         }
         player.setGameMode(GameMode.ADVENTURE);
+        pendingAbandonConfirms.remove(player.getUniqueId());
         clearWatcherState(player);
         removePkwsItems(player);
         cleanupPkwsEffects(player);
@@ -2430,8 +2533,8 @@ public final class PkwsRaceManager {
 
     /** One reset path for every online player in a PKWS world, including
      * spectators and observers.
-     * Observer flight, invisibility and hiding are retracted together with the
-     * rest of the race state. */
+     * Observer flight and invisibility are retracted together with the rest of
+     * the race state. */
     private void restoreWorldPlayers(World world, UUID skipTeleport) {
         if (world == null) {
             return;
@@ -2726,6 +2829,13 @@ public final class PkwsRaceManager {
         private boolean pausedLevelTimer;
         private long pausedLevelElapsedMs;
         private boolean pausedInsideLevelStart;
+        /**
+         * Track pieces whose relay start zone the player was teleported into.
+         * Arrival stays suppressed until he actually walks out of that zone.
+         */
+        private final Set<Integer> teleportRelayZoneGuards = new HashSet<>();
+        /** Track pieces whose end zone the player was teleported into. */
+        private final Set<Integer> teleportEndZoneGuards = new HashSet<>();
 
         private Participant(String lastKnownName) {
             this.lastKnownName = lastKnownName;

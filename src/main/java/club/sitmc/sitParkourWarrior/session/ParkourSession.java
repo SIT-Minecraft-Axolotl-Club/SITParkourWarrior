@@ -18,6 +18,11 @@ public class ParkourSession {
     private boolean insideStart;
     private boolean pendingTitleAtStart;
     private boolean skipResetAtStartOnce;
+    /** Set while the player was teleported out of this level's region: the level timing and
+     * its progress are kept and only paused, never ended. */
+    private boolean teleportSuspended;
+    /** Set when the suspension paused a running timer, so the timer resumes on re-entry. */
+    private boolean resumeTimerAfterTeleport;
     private double deathLineY;
     private Location checkpoint;
     private SessionState state = SessionState.RUNNING;
@@ -126,6 +131,22 @@ public class ParkourSession {
 
     public void setSkipResetAtStartOnce(boolean skipResetAtStartOnce) {
         this.skipResetAtStartOnce = skipResetAtStartOnce;
+    }
+
+    public boolean isTeleportSuspended() {
+        return teleportSuspended;
+    }
+
+    public void setTeleportSuspended(boolean teleportSuspended) {
+        this.teleportSuspended = teleportSuspended;
+    }
+
+    public boolean isResumeTimerAfterTeleport() {
+        return resumeTimerAfterTeleport;
+    }
+
+    public void setResumeTimerAfterTeleport(boolean resumeTimerAfterTeleport) {
+        this.resumeTimerAfterTeleport = resumeTimerAfterTeleport;
     }
 
     public double getDeathLineY() {

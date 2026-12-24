@@ -27,7 +27,10 @@ import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.persistence.PersistentDataType;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 public class PlayerMoveListener implements Listener {
     private final SessionManager sessionManager;
@@ -37,6 +40,8 @@ public class PlayerMoveListener implements Listener {
     private final CourseLayoutAnalyzer courseLayoutAnalyzer;
     private final VisibilityManager visibilityManager;
     private final PkwsRaceManager pkwsRaceManager;
+    /** Finish zones a player was teleported into: the landing spot must not settle the run. */
+    private final Map<UUID, String> teleportEndZoneGuards = new HashMap<>();
     public PlayerMoveListener(SessionManager sessionManager, MapManager mapManager,
                               SelectionManager selectionManager, PkwWorldManager pkwWorldManager,
                               CourseLayoutAnalyzer courseLayoutAnalyzer,
@@ -78,17 +83,23 @@ public class PlayerMoveListener implements Listener {
             return;
         }
 
+        boolean teleportArrival = sessionManager.consumeExternalTeleportArrival(player.getUniqueId());
+        if (!teleportArrival) {
+            refreshTeleportEndZoneGuard(player, to);
+        }
+
         if (isPkws) {
             // Strict world split: PKWS never enters handlePkwMove or the
-            // non-PKW simple-level state machine.
-            pkwsRaceManager.handleMove(player, from, to);
+            // non-PKW simple-level state machine. The teleport landing marker
+            // tells the race manager that this move is not a walk.
+            pkwsRaceManager.handleMove(player, from, to, teleportArrival);
             return;
         }
 
         if (isPkw) {
-            handlePkwMove(player, from, to);
+            handlePkwMove(player, from, to, teleportArrival);
         } else {
-            handleSimpleMove(player, from, to);
+            handleSimpleMove(player, from, to, teleportArrival);
         }
     }
 
@@ -164,7 +175,7 @@ public class PlayerMoveListener implements Listener {
 
     // ============ PKW-world full gameplay ============
 
-    private void handlePkwMove(Player player, Location from, Location to) {
+    private void handlePkwMove(Player player, Location from, Location to, boolean teleportArrival) {
         // Segment special mode: quit active run and stay silent
         if (isExemptFromPkw(player)) {
             ParkourSession s = sessionManager.getSession(player.getUniqueId());
@@ -177,8 +188,27 @@ public class PlayerMoveListener implements Listener {
 
         ParkourSession session = sessionManager.getSession(player.getUniqueId());
 
+        // A teleport landing is not a walk: resynchronise the session with the new
+        // position and skip every transition (death line, hand-off, completion,
+        // timer reset, auto-start) for this step.
+        if (teleportArrival) {
+            resyncAfterTeleport(player, session, to);
+            guardTeleportEndZone(player, to);
+            return;
+        }
+
+        if (session != null && session.isTeleportSuspended() && isOtherLevelStartZone(to, session)) {
+            // A suspended run must not lock the player out of other levels: stepping
+            // into another level's start zone abandons it, like walking away did.
+            sessionManager.endSession(player, false);
+            sessionManager.removeInsideDeployment(player.getUniqueId());
+            session = sessionManager.getSession(player.getUniqueId());
+        }
+
+        boolean suspended = session != null && session.isTeleportSuspended();
+
         // Death-line check
-        if (session != null && to.getBlockY() < session.getDeathLineY()) {
+        if (session != null && !suspended && to.getBlockY() < session.getDeathLineY()) {
             ParkourMap deathMap = mapManager.getMap(session.getMapId());
             if (deathMap != null && deathMap.getNodeType() == NodeType.FORK) {
                 sessionManager.handleForkFallback(player, session);
@@ -189,7 +219,7 @@ public class PlayerMoveListener implements Listener {
         }
 
         // Lava death
-        if (session != null && isLava(to)) {
+        if (session != null && !suspended && isLava(to)) {
             ParkourMap deathMap = mapManager.getMap(session.getMapId());
             if (deathMap != null && deathMap.getNodeType() == NodeType.FORK) {
                 sessionManager.handleForkFallback(player, session);
@@ -215,6 +245,11 @@ public class PlayerMoveListener implements Listener {
             // 若玩家已在终点区域，auto-start + 立即完成，保证本趟结算不丢失。
             for (MapManager.WorldDeployment wd : mapManager.getWorldDeployments(to.getWorld().getName())) {
                 if (wd.map.getNodeType() == NodeType.LEVEL && wd.dep.isInEndZone(to)) {
+                    if (isTeleportGuardedEndZone(player, wd.dep.getId())) {
+                        // Teleported into this level's finish zone: the landing itself
+                        // must not complete the level.
+                        return;
+                    }
                     if (sessionManager.startSession(player, wd.map, wd.dep)) {
                         sessionManager.setInsideDeployment(player.getUniqueId(), wd.dep.getId());
                         sessionManager.endSession(player, true);
@@ -286,6 +321,18 @@ public class PlayerMoveListener implements Listener {
             if (inside) sessionManager.setInsideDeployment(player.getUniqueId(), deployment.getId());
             else sessionManager.removeInsideDeployment(player.getUniqueId());
 
+            // Teleported out of this level: keep the level timing and progress paused
+            // instead of treating the landing spot as leaving the region.
+            if (session.isTeleportSuspended()) {
+                if (!inside) {
+                    return;
+                }
+                resumeAfterTeleport(session);
+                session.setInsideRegion(true);
+                sessionManager.setInsideDeployment(player.getUniqueId(), deployment.getId());
+                return;
+            }
+
             if (!wasInside && inside) {
                 session.setInsideStart(false);
                 session.setPendingTitleAtStart(true);
@@ -354,7 +401,7 @@ public class PlayerMoveListener implements Listener {
      * transitions to OUT (end zone or side/top exit), insideDeployment is
      * cleared so the next start-zone step triggers a fresh entry.
      */
-    private void handleSimpleMove(Player player, Location from, Location to) {
+    private void handleSimpleMove(Player player, Location from, Location to, boolean teleportArrival) {
         if (isExemptFromPkw(player)) {
             ParkourSession s = sessionManager.getSession(player.getUniqueId());
             if (s != null) sessionManager.endSession(player, false);
@@ -363,6 +410,22 @@ public class PlayerMoveListener implements Listener {
         }
 
         ParkourSession session = sessionManager.getSession(player.getUniqueId());
+
+        // A teleport landing is not a walk: resynchronise the session with the new
+        // position and skip every transition (leave, completion, start) for this step.
+        if (teleportArrival) {
+            resyncAfterTeleport(player, session, to);
+            return;
+        }
+
+        if (session != null && session.isTeleportSuspended() && isOtherLevelStartZone(to, session)) {
+            // A suspended run must not lock the player out of other levels: stepping
+            // into another level's start zone abandons it, like walking away did.
+            sessionManager.endSession(player, false);
+            sessionManager.removeInsideDeployment(player.getUniqueId());
+            session = sessionManager.getSession(player.getUniqueId());
+        }
+
         String insideId = sessionManager.getInsideDeployment(player.getUniqueId());
 
         // --- OUT state: try to enter a LEVEL's start zone ---
@@ -427,6 +490,17 @@ public class PlayerMoveListener implements Listener {
             sessionManager.removeInsideDeployment(player.getUniqueId());
         }
 
+        // Teleported out of this level: keep the timing and progress paused instead
+        // of treating the landing spot as leaving the region; resume on re-entry.
+        if (session.isTeleportSuspended()) {
+            if (!inRegion) {
+                return;
+            }
+            resumeAfterTeleport(session);
+            sessionManager.setInsideDeployment(player.getUniqueId(), deployment.getId());
+            return;
+        }
+
         // --- IN → OUT: reach end zone (complete) ---
         if (deployment.isInEndZone(to)) {
             if (session.isStarted()) session.stopTimer(System.currentTimeMillis());
@@ -458,6 +532,114 @@ public class PlayerMoveListener implements Listener {
         }
     }
 
+    // ============ Teleport landings are not walks ============
+
+    /**
+     * Resynchronises a per-level session with a teleport landing: the landing spot
+     * never completes, resets or leaves the level. A level run is paused while the
+     * player is outside its region and resumed once he is back inside.
+     */
+    private void resyncAfterTeleport(Player player, ParkourSession session, Location to) {
+        if (session == null) return;
+        ParkourMap map = mapManager.getMap(session.getMapId());
+        if (map == null || map.getNodeType() != NodeType.LEVEL) return;
+        Deployment deployment = map.getDeployment(session.getDeploymentId());
+        if (deployment == null) return;
+        Region region = deployment.getRegion();
+        if (region != null && region.contains(to)) {
+            resumeAfterTeleport(session);
+            session.setInsideRegion(true);
+            session.setInsideStart(deployment.isInStartZone(to));
+            sessionManager.setInsideDeployment(player.getUniqueId(), deployment.getId());
+        } else {
+            suspendForTeleport(session);
+            session.setInsideRegion(false);
+            sessionManager.removeInsideDeployment(player.getUniqueId());
+        }
+    }
+
+    /** Pauses a teleported-out level run while keeping its timing and progress. */
+    private void suspendForTeleport(ParkourSession session) {
+        if (session.isCompleted()) return;
+        session.setTeleportSuspended(true);
+        session.setInsideStart(false);
+        if (session.isStarted()) {
+            session.stopTimer(System.currentTimeMillis());
+            session.setResumeTimerAfterTeleport(true);
+        }
+    }
+
+    /** Resumes a suspended level run after the player is back in its region. */
+    private void resumeAfterTeleport(ParkourSession session) {
+        boolean resumeTimer = session.isResumeTimerAfterTeleport();
+        session.setTeleportSuspended(false);
+        session.setResumeTimerAfterTeleport(false);
+        // The landing spot must not re-trigger the start zone and reset the timing.
+        session.setPendingTitleAtStart(false);
+        if (resumeTimer && !session.isCompleted() && !session.isStarted()) {
+            session.startTimer(System.currentTimeMillis());
+        }
+    }
+
+    /**
+     * True when {@code to} is the start zone of a LEVEL other than the suspended one.
+     * Walking there abandons the suspended run instead of locking the player out.
+     */
+    private boolean isOtherLevelStartZone(Location to, ParkourSession session) {
+        if (to.getWorld() == null) return false;
+        for (MapManager.WorldDeployment wd : mapManager.getWorldDeployments(to.getWorld().getName())) {
+            if (wd.map.getNodeType() != NodeType.LEVEL) continue;
+            if (wd.map.getId().equalsIgnoreCase(session.getMapId())
+                    && wd.dep.getId().equals(session.getDeploymentId())) continue;
+            if (wd.dep.isInStartZone(to)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Remembers the finish zone a player was teleported into so that landing there
+     * cannot settle the run; the guard is dropped once he leaves that end zone.
+     */
+    private void guardTeleportEndZone(Player player, Location to) {
+        if (sessionManager.getRunProgress(player.getUniqueId()) == null) {
+            teleportEndZoneGuards.remove(player.getUniqueId());
+            return;
+        }
+        String guarded = null;
+        for (MapManager.WorldDeployment wd : mapManager.getWorldDeployments(to.getWorld().getName())) {
+            if (wd.map.getNodeType() != NodeType.GLOBAL_END
+                    && wd.map.getNodeType() != NodeType.LEVEL) continue;
+            if (wd.dep.isInEndZone(to)) {
+                guarded = wd.dep.getId();
+                break;
+            }
+        }
+        if (guarded != null) {
+            teleportEndZoneGuards.put(player.getUniqueId(), guarded);
+        } else {
+            teleportEndZoneGuards.remove(player.getUniqueId());
+        }
+    }
+
+    /** Drops the guard as soon as the player is no longer inside the guarded end zone. */
+    private void refreshTeleportEndZoneGuard(Player player, Location to) {
+        if (teleportEndZoneGuards.isEmpty()) return;
+        String guarded = teleportEndZoneGuards.get(player.getUniqueId());
+        if (guarded == null) return;
+        if (to.getWorld() != null) {
+            for (MapManager.WorldDeployment wd : mapManager.getWorldDeployments(to.getWorld().getName())) {
+                if (!guarded.equals(wd.dep.getId())) continue;
+                if (wd.dep.isInEndZone(to)) return;
+                break;
+            }
+        }
+        teleportEndZoneGuards.remove(player.getUniqueId());
+    }
+
+    private boolean isTeleportGuardedEndZone(Player player, String deploymentId) {
+        return deploymentId != null && deploymentId.equals(teleportEndZoneGuards.get(player.getUniqueId()));
+    }
+
     /**
      * Full-course timing: GLOBAL_START start-point and GLOBAL_END end-point
      * detection. Independent of session state — runs on every cross-block move.
@@ -482,6 +664,11 @@ public class PlayerMoveListener implements Listener {
                 }
             } else {
                 if (wd.dep.isInEndZone(to)) {
+                    if (isTeleportGuardedEndZone(player, wd.dep.getId())) {
+                        // Teleported into the finish zone: the landing itself must not
+                        // settle the run.
+                        return;
+                    }
                     if (sessionManager.getRunProgress(player.getUniqueId()) != null) {
                         String endTier = wd.map.getEndTier().toConfigString();
                         if (mode == club.sitmc.sitParkourWarrior.config.TimingMode.COUNTDOWN) {
